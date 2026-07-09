@@ -1,8 +1,9 @@
 package reportpkg_test
 
 import (
-	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,7 +11,15 @@ import (
 	xmldata "github.com/andrewloable/go-fastreport/data/xml"
 	"github.com/andrewloable/go-fastreport/engine"
 	"github.com/andrewloable/go-fastreport/reportpkg"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 )
+
+// sortGroupTestCollator matches the culture-aware collation the production
+// sort uses (data.BaseDataSource.compareAny), so this test's ordering checks
+// don't false-positive on accented characters (â, ø, ö, ...) that byte-wise
+// strings.Compare would order differently than a locale-aware sort does.
+var sortGroupTestCollator = collate.New(language.Und)
 
 func TestXMLDataSourceImplementsMultiSortable(t *testing.T) {
 	ds := xmldata.New("Products")
@@ -22,6 +31,12 @@ func TestXMLDataSourceImplementsMultiSortable(t *testing.T) {
 	}
 }
 
+// go-fastreport-tdwsq: "Sort Group By Total.frx" sorts groups by the private
+// script method GroupRank(), which on the report's second pass looks up each
+// group's precomputed product count and returns it descending, with
+// [Products.ProductName] as the ascending tiebreak within/across groups.
+// Groups must therefore render in descending product-count order (not
+// alphabetically), and products within each group must render alphabetically.
 func TestSortGroupByTotalWithNorthWindData(t *testing.T) {
 	r := loadFRXSmoke(t, "Sort Group By Total.frx")
 	if !r.DoublePass {
@@ -30,9 +45,7 @@ func TestSortGroupByTotalWithNorthWindData(t *testing.T) {
 	if r.CompiledScript == nil {
 		t.Fatal("no compiled script")
 	}
-	fmt.Printf("ClassState before run: %v\n", r.CompiledScript.ClassState)
 
-	// Load NorthWind data.
 	nwindPath := testReportsDir() + "/nwind.xml"
 	nwindRaw, err := os.ReadFile(nwindPath)
 	if err != nil {
@@ -45,25 +58,87 @@ func TestSortGroupByTotalWithNorthWindData(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	fmt.Printf("ClassState after run: %v\n", r.CompiledScript.ClassState)
-
 	pp := e.PreparedPages()
 	if pp.Count() == 0 {
 		t.Fatal("no prepared pages")
 	}
-	pg0 := pp.GetPage(0)
-	fmt.Printf("Page 0 bands: %d\n", len(pg0.Bands))
-	for i, b := range pg0.Bands {
-		if i >= 8 {
-			break
+
+	type groupInfo struct {
+		letter   string
+		count    int
+		products []string
+	}
+	var groups []*groupInfo
+	totalsRE := regexp.MustCompile(`^Total products: (\d+)$`)
+
+	for pi := 0; pi < pp.Count(); pi++ {
+		pg := pp.GetPage(pi)
+		for _, b := range pg.Bands {
+			switch b.Name {
+			case "GroupHeader1":
+				if len(b.Objects) > 0 {
+					groups = append(groups, &groupInfo{letter: b.Objects[0].Text})
+				}
+			case "Data1":
+				if len(groups) == 0 || len(b.Objects) == 0 {
+					continue
+				}
+				g := groups[len(groups)-1]
+				g.products = append(g.products, b.Objects[0].Text)
+			case "GroupFooter1":
+				if len(groups) == 0 || len(b.Objects) == 0 {
+					continue
+				}
+				m := totalsRE.FindStringSubmatch(b.Objects[0].Text)
+				if m == nil {
+					continue
+				}
+				n, err := strconv.Atoi(m[1])
+				if err != nil {
+					continue
+				}
+				groups[len(groups)-1].count = n
+			}
 		}
-		for j, obj := range b.Objects {
-			if j >= 3 {
-				break
+	}
+
+	if len(groups) == 0 {
+		t.Fatal("no groups rendered")
+	}
+	const wantGroupCount = 22 // one per distinct ProductName first letter in nwind.xml
+	if len(groups) != wantGroupCount {
+		t.Errorf("expected %d groups, got %d", wantGroupCount, len(groups))
+	}
+
+	// Groups must be in non-increasing order of their product count — this is
+	// the actual bug: before the fix, GroupRank() always evaluated to 0 (an
+	// early "return" inside an if-block was clobbered by a later top-level
+	// "return 0;"), so groups rendered in plain alphabetical order instead.
+	for i := 1; i < len(groups); i++ {
+		if groups[i].count > groups[i-1].count {
+			t.Errorf("groups not sorted by descending total: group[%d]=%q(%d) > group[%d]=%q(%d)",
+				i, groups[i].letter, groups[i].count, i-1, groups[i-1].letter, groups[i-1].count)
+		}
+	}
+
+	// The single largest group ("G", 11 products in nwind.xml) must come first.
+	if groups[0].letter != "G" || groups[0].count != 11 {
+		t.Errorf("expected first group to be \"G\" with count 11, got %q with count %d", groups[0].letter, groups[0].count)
+	}
+
+	// Within each group, products must be in ascending alphabetical order
+	// (the DataBand's secondary sort key, [Products.ProductName]).
+	for _, g := range groups {
+		if len(g.products) == 0 {
+			continue
+		}
+		for i := 1; i < len(g.products); i++ {
+			if sortGroupTestCollator.CompareString(g.products[i], g.products[i-1]) < 0 {
+				t.Errorf("group %q: products not alphabetically sorted: %q before %q", g.letter, g.products[i-1], g.products[i])
 			}
-			if obj.Text != "" {
-				fmt.Printf("  band[%d] obj[%d]: %q\n", i, j, obj.Text)
-			}
+		}
+		if len(g.products) != g.count {
+			t.Errorf("group %q: rendered %d products but footer says %d", g.letter, len(g.products), g.count)
 		}
 	}
 }

@@ -516,13 +516,10 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
 // C# ref: DataSourceBase.cs RowComparer.Compare — all specs evaluated in order.
 func (e *ReportEngine) applyGroupSort(groupBand *band.GroupHeaderBand, db *band.DataBand) {
 	ds := db.DataSourceRef()
-	fmt.Printf("[DEBUG applyGroupSort ENTRY] db=%q finalPass=%v ds=%T\n", db.Name(), e.FinalPass(), ds)
 	if ds == nil {
-		fmt.Printf("[DEBUG applyGroupSort] ds is nil, returning\n")
 		return
 	}
 	multiSortable, ok := ds.(data.MultiSortable)
-	fmt.Printf("[DEBUG applyGroupSort] MultiSortable=%v\n", ok)
 	if !ok {
 		return
 	}
@@ -572,33 +569,7 @@ func (e *ReportEngine) applyGroupSort(groupBand *band.GroupHeaderBand, db *band.
 	}
 
 	if len(keys) > 0 {
-		// DEBUG
-		fmt.Printf("[DEBUG applyGroupSort] finalPass=%v firstPass=%v keys=%d\n", e.FinalPass(), e.FirstPass(), len(keys))
-		for i, k := range keys {
-			if k.KeyFn != nil {
-				fmt.Printf("[DEBUG applyGroupSort]   key[%d]: script fn, desc=%v\n", i, k.Descending)
-			} else {
-				fmt.Printf("[DEBUG applyGroupSort]   key[%d]: col=%q desc=%v\n", i, k.Column, k.Descending)
-			}
-		}
 		multiSortable.MultiSortRows(keys)
-		// Print first 5 rows after sort
-		type rowGetter interface{ GetValue(string) (any, error) }
-		if rg, ok := ds.(rowGetter); ok {
-			if f, ok2 := ds.(interface{ First() error }); ok2 {
-				_ = f.First()
-			}
-			for i := 0; i < 5; i++ {
-				if eof, ok2 := ds.(interface{ EOF() bool }); ok2 && eof.EOF() {
-					break
-				}
-				v, _ := rg.GetValue("ProductName")
-				fmt.Printf("[DEBUG applyGroupSort]   sorted row[%d]: ProductName=%v\n", i, v)
-				if n, ok2 := ds.(interface{ Next() error }); ok2 {
-					_ = n.Next()
-				}
-			}
-		}
 	}
 }
 
@@ -692,11 +663,6 @@ func (e *ReportEngine) buildScriptSortKeyFn(funcExpr string) func(row map[string
 			},
 		}
 		method(ctx)
-		// DEBUG: print first few calls
-		if isFinalPass {
-			colVal := row["ProductName"]
-			fmt.Printf("[DEBUG GroupRank] ProductName=%v ReturnValue=%v classState=%v\n", colVal, ctx.ReturnValue, classState)
-		}
 		return ctx.ReturnValue
 	}
 }

@@ -603,13 +603,22 @@ func tryParseMethodCall(line string) (statement, bool) {
 
 // ── Executor ─────────────────────────────────────────────────────────────────
 
-func executeStatements(ctx *Context, stmts []statement) {
+// executeStatements runs stmts in order and stops as soon as one of them
+// executes a "return" — including a return nested inside an if-block —
+// mirroring C# return semantics. It reports whether a return was hit so
+// callers (including nested if-blocks) can also stop early.
+func executeStatements(ctx *Context, stmts []statement) (returned bool) {
 	for _, stmt := range stmts {
-		executeStatement(ctx, stmt)
+		if executeStatement(ctx, stmt) {
+			return true
+		}
 	}
+	return false
 }
 
-func executeStatement(ctx *Context, stmt statement) {
+// executeStatement runs a single statement and reports whether it was (or
+// contained) a return, so executeStatements can halt the enclosing block.
+func executeStatement(ctx *Context, stmt statement) (returned bool) {
 	switch stmt.kind {
 	case stmtVarDecl:
 		val := evalExpr(ctx, stmt.valueExpr)
@@ -636,7 +645,7 @@ func executeStatement(ctx *Context, stmt statement) {
 	case stmtIfSimple, stmtIfBlock:
 		cond := evalExpr(ctx, stmt.condExpr)
 		if asBool(cond) {
-			executeStatements(ctx, stmt.thenBody)
+			return executeStatements(ctx, stmt.thenBody)
 		}
 
 	case stmtMethodCall:
@@ -686,7 +695,9 @@ func executeStatement(ctx *Context, stmt statement) {
 
 	case stmtReturn:
 		ctx.ReturnValue = evalExpr(ctx, stmt.valueExpr)
+		return true
 	}
+	return false
 }
 
 // splitArgs splits a comma-separated argument list string, respecting nested

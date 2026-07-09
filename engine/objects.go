@@ -1161,7 +1161,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 										barcodePO.BlobIdx = e.preparedPages.BlobStore.Add("", buf.Bytes())
 									}
 									barcodePO.IsBarcode = true
-									barcodePO.BarcodeModules = extractBarcodeModules(img)
+									barcodePO.BarcodeModules = barcodeModulesFor(child.Barcode, img, w, h)
 								}
 							}
 						}
@@ -4107,7 +4107,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 					}
 					// Also capture the module bit-matrix for vector rendering.
 					po.IsBarcode = true
-					po.BarcodeModules = extractBarcodeModules(img)
+					po.BarcodeModules = barcodeModulesFor(v.Barcode, img, w, h)
 				}
 			}
 		}
@@ -4403,9 +4403,13 @@ func anyToBool(v any) bool {
 	return true
 }
 
-// extractBarcodeModules converts a barcode image to a boolean module matrix.
-// Each true entry represents a dark (black) module in the barcode symbol.
-// The image is sampled at its native resolution — 1 pixel per module.
+// extractBarcodeModules converts a barcode image to a boolean module matrix
+// by sampling it 1 pixel per matrix cell. Each true entry represents a dark
+// (black) module. This is only reliable when img was rendered large enough
+// that each logical barcode module covers several pixels — at low
+// resolution, thin white gaps between bars blend into neighbouring dark
+// pixels and the per-pixel luminance threshold biases heavily toward "dark"
+// (see barcodeModulesFor, which guards against this).
 func extractBarcodeModules(img image.Image) [][]bool {
 	if img == nil {
 		return nil
@@ -4430,4 +4434,51 @@ func extractBarcodeModules(img image.Image) [][]bool {
 		}
 	}
 	return modules
+}
+
+// barcodeModuleMinPx is the minimum internal render resolution (pixels, per
+// axis) used when a module matrix must be sampled from a raster image. Below
+// this, per-pixel luminance sampling systematically biases dark (confirmed
+// empirically: e.g. PDF417 sampled at 15x15 comes out ~100% dark), which is
+// what makes small barcodes render as solid black rectangles in PDF output.
+// 100px keeps sampled results within a few points of their fully-converged
+// value for both 1D (Code128) and raster 2D (MaxiCode) fallback types,
+// without inflating render resolution (and PDF file size) more than needed.
+const barcodeModuleMinPx = 100
+
+// barcodeModulesFor returns the boolean module matrix used for PDF vector
+// rendering (preview.PreparedObject.BarcodeModules).
+//
+// Matrix-based barcode types (QR, DataMatrix, GS1 DataMatrix, Aztec, PDF417,
+// Swiss QR, ...) expose their true logical module grid via GetMatrix(); that
+// is used directly, so the result is exact and independent of the object's
+// on-page render size — this is the "extract logical modules directly" fix.
+//
+// Barcode types without GetMatrix (1D linear codes, MaxiCode, GS1 DataBar)
+// fall back to sampling a raster render, boosting the render resolution
+// first when img is smaller than barcodeModuleMinPx — this is the
+// "increase render resolution" fix — so per-pixel sampling stays reliable
+// even when the object is displayed small on the page.
+func barcodeModulesFor(bc barcode.BarcodeBase, img image.Image, w, h int) [][]bool {
+	type matrixProvider interface {
+		GetMatrix() ([][]bool, int, int)
+	}
+	if mp, ok := bc.(matrixProvider); ok {
+		if matrix, rows, cols := mp.GetMatrix(); rows > 0 && cols > 0 && len(matrix) > 0 {
+			return matrix
+		}
+	}
+	if w < barcodeModuleMinPx || h < barcodeModuleMinPx {
+		bw, bh := w, h
+		if bw < barcodeModuleMinPx {
+			bw = barcodeModuleMinPx
+		}
+		if bh < barcodeModuleMinPx {
+			bh = barcodeModuleMinPx
+		}
+		if boosted, err := renderBarcode(bc, bw, bh); err == nil && boosted != nil {
+			return extractBarcodeModules(boosted)
+		}
+	}
+	return extractBarcodeModules(img)
 }

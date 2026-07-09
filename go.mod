@@ -3,6 +3,7 @@ module github.com/andrewloable/go-fastreport
 go 1.26
 
 require (
+	github.com/chromedp/chromedp v0.15.1
 	github.com/expr-lang/expr v1.17.8
 	github.com/xuri/excelize/v2 v2.10.1
 	golang.org/x/image v0.37.0
@@ -13,7 +14,6 @@ require (
 
 require (
 	github.com/chromedp/cdproto v0.0.0-20260328224638-b7b298a31867 // indirect
-	github.com/chromedp/chromedp v0.15.1 // indirect
 	github.com/chromedp/sysutil v1.1.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433 // indirect

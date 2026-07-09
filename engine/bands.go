@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"image/color"
 	"sort"
 	"strings"
@@ -1188,15 +1187,11 @@ func (e *ReportEngine) fireBandScript(b *band.BandBase) {
 		return
 	}
 	eventName := b.BeforePrintEventName
-	if eventName != "" {
-		fmt.Printf("[DEBUG fireBandScript] eventName=%q bandName=%q firstPass=%v finalPass=%v\n", eventName, b.Name(), e.FirstPass(), e.FinalPass())
-	}
 	if eventName == "" {
 		return
 	}
 	method, ok := e.report.CompiledScript.Methods[eventName]
 	if !ok {
-		fmt.Printf("[DEBUG fireBandScript] method %q not found in CompiledScript.Methods\n", eventName)
 		return
 	}
 	ctx := &script.Context{
@@ -1249,21 +1244,6 @@ func (e *ReportEngine) fireBandScript(b *band.BandBase) {
 				col = name[dotIdx+1:]
 			}
 			ds := e.report.CalcContext()
-			if eventName == "GroupFooter1_BeforePrint" {
-				var dsName string
-				var rowNo int = -1
-				if ds != nil {
-					dsName = ds.Name()
-					rowNo = ds.CurrentRowNo()
-				}
-				val2, _ := func() (interface{}, error) {
-					if ds == nil {
-						return nil, nil
-					}
-					return ds.GetValue(col)
-				}()
-				fmt.Printf("[DEBUG fireBandScript] event=%s col=%s CalcContext=%v dsName=%s rowNo=%d val=%v\n", eventName, col, ds, dsName, rowNo, val2)
-			}
 			if ds == nil {
 				return nil
 			}

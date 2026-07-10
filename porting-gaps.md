@@ -395,6 +395,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Fixed 2026-03-21**: CheckColor serialized in Serialize() when non-default (mirrors C# ShouldSerializeCheckColor / WriteValue "CheckColor", CheckBoxObject.cs lines 200-203, 309); deserialized via utils.ParseColor.
 - **Fixed 2026-03-21**: SetCheckWidthRatio() clamps to [0.2, 2.0] matching C# setter (CheckBoxObject.cs lines 167-173); clamping applied on Deserialize too.
 - **Fixed 2026-03-21**: engine buildPreparedObject() returns nil for unchecked CheckBox when HideIfUnchecked=true — mirrors C# GetDataShared lines 359-360. Tests: engine/checkbox_hide_unchecked_test.go, object/checkbox_hyperlink_fixes_test.go.
+- **Fixed (2026-07-10, 827bfe2 + 35f28a4)**: Visual check-symbol *rendering* implemented (prior 2026-03-21 notes covered only serialization/HideIfUnchecked, not drawing). All symbol variants (checkmark/cross/plus/fill/minus/slash/backslash) draw with CheckColor and the C# DrawCheck geometry — ratio=Width/18.9, pad=4·ratio, pen=1.6·ratio·CheckWidthRatio (export/image/image.go:570-648 ↔ CheckBoxObject.cs:205-225). HTML export rasterizes the checkbox to PNG via the LayerBack+LayerPicture two-div pattern (export/html/html.go:657-712). Engine emits Checked/CheckedSymbol/UncheckedSymbol/CheckColor/CheckWidthRatio into the PreparedObject (engine/objects.go:3937).
 
 #### `ChildBand.cs`
 - **File**: `FastReport.Base/ChildBand.cs`
@@ -655,6 +656,7 @@ methods, properties, and features that are not yet implemented in the Go port.
   - Fixed `ConvertNulls` default: `NewReport()` now initializes it to `true` matching C# `ClearReportProperties()`.
   - Serialization now writes `ReportInfo.*` dot-qualified attribute names matching C# `ReportInfo.Serialize()` output. Deserialization reads both C# dot-form and legacy Go short-form as fallbacks.
 - **Fixed 2026-03-23 (go-fastreport-e4303)**: `GetColumnValue(complexName string) any` and `GetColumnValueNullable(complexName string) any` — parse "DataSource.Column", call `datasource.GetValue()`, convert null for typed columns. `FromReader(io.Reader) (*Report, error)` — static factory mirroring C# `FromStream`. All now in `reportpkg/report.go`. `GetDataSource`, `GetParameter`, `GetParameterValue`, `SetParameterValue`, `FromFile`, `FromString` — already implemented. `GetTotalValue` — private C# method (not public API), totals available via dictionary. `PreparePhase1/2` — internal/web-dialog-only methods, OUT OF SCOPE. `Password/encryption` — Rijndael/AES, OUT OF SCOPE (no cryptography in open-source port). `Dispose()` — Go GC, OUT OF SCOPE. `Refresh()/InteractiveRefresh()` — GUI/preview feature, OUT OF SCOPE. `AllNamedObjects` — `FindObject()` already handles object tree traversal. `UseFileCache` — streaming/caching optimization, OUT OF SCOPE. OUT OF SCOPE: `RegisterData(DataSet/DataTable/DataView/DataRelation)` (ADO.NET data binding, Go uses its own data package); GUI methods (`Show`/`Design`/`Print`/`PrintDialog`); script compilation (`GenerateReportAssembly`, `CodeHelper`, `Compile`). Status: MOSTLY PORTED — all runtime-critical methods implemented.
+- **Fixed (2026-07-10, 0042cd7 + 0d7b785)**: The clause "(Go does not execute scripts)" above is now inaccurate — Go executes a limited subset of the C# `<ScriptText>`. The new `script/` package parses method bodies into closures; `reportpkg/report.go:775` `CompileScripts()` runs after FRX load; the engine fires BeforePrint handlers for bands (`engine/bands.go:1185` fireBandScript), matrix cells (`engine/objects.go:540`), and parses table ManualBuild scripts — mirroring C# `ReportComponentBase.OnBeforePrint` → `InvokeEvent(BeforePrintEvent)` (ReportComponentBase.cs:1050-1054), with class state persisting across passes. `ScriptLanguage` remains round-trip-only; Roslyn/assembly compilation stays OUT OF SCOPE. Status unchanged (MOSTLY PORTED).
 
 #### `ReportComponentBase.Async.cs`
 - **File**: `FastReport.Base/ReportComponentBase.Async.cs`
@@ -706,6 +708,7 @@ methods, properties, and features that are not yet implemented in the Go port.
   - Added `WidthInPixels()` computed property: returns `UnlimitedWidthValue` when `UnlimitedWidth=true` and value is non-zero, otherwise `PaperWidth * units.Millimeters` (mirrors ReportPage.cs:385-398; Go skips `IsDesigning` check — not applicable to headless engine).
   - `BackPage`/`BackPageOddEven`: Go uses `string BackPage` (page name reference) + `int BackPageOddEven` (0=both, 1=odd, 2=even) — an intentional Go extension. C# uses `bool BackPage` with no odd/even control. The serialization is Go-format only (not compatible with C# FRX files that use `BackPage` as bool). Documented as intentional divergence.
 - **Reviewed 2026-03-23 (go-fastreport-j7jst)**: `GetExpressions()` — DONE: Go implementation already collects `OutlineExpression` matching C# (base.GetExpressions() returns [] at PageBase level). `IParent` interface — DONE per 2026-03-22 note. `ExtractMacros()` — calls `Watermark.Text = ExtractDefaultMacros(Watermark.Text)` where macros like `[Page#]` are replaced; designer-only, OUT OF SCOPE for headless engine. Event methods (`OnCreatePage`/`OnStartPage`/`OnFinishPage`/`OnManualBuild`) — no script engine in Go, OUT OF SCOPE. `Guides` — designer-only grid guides, OUT OF SCOPE. `LinkToPage`/`PageLink` class — embedded page linking across FRX files; complex designer feature, OUT OF SCOPE for headless engine. `LoadExternalPage()` — external FRX page loading, only triggered by LinkToPage, OUT OF SCOPE. `Subreport` back-reference — already handled as name string. Status: FULLY PORTED for headless engine use case.
+- **Rationale corrected (2026-07-10, 0042cd7)**: The "no script engine in Go" justification above is now inaccurate — a limited C# script engine exists (`script/`). However the page-lifecycle events OnCreatePage/OnStartPage/OnFinishPage/OnManualBuild are still not wired (only band/object/table BeforePrint + table ManualBuild fire), so those page events remain unported. Status unchanged (FULLY PORTED, headless).
 
 #### `ReportSettings.cs`
 - **File**: `FastReport.Base/ReportSettings.cs`
@@ -801,6 +804,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Status**: MOSTLY PORTED
 - **Fixed 2026-03-22** (go-fastreport-klflm): Image FRX deserialization/serialization added — `Watermark.Image` attribute is read as base64 string and decoded into `ImageData []byte`; Serialize writes it back when non-empty. Verified TextFillColor default is correct (`Color.FromArgb(40, Color.Gray)` = RGBA{A:40,R:128,G:128,B:128}) matching C# Watermark constructor (Watermark.cs:362).
 - **Fixed (go-fastreport-5wmag, 2026-03-23)**: Watermark text now evaluated via `e.evalText(wm.Text)` in `attachWatermark` before setting PreparedWatermark.Text — handles [Page#]/[TotalPages#] and all bracket expressions matching C# TextObject.GetData() called from DrawText (Watermark.cs:275). Remaining gaps: TextFill is `color.RGBA` only (not a full Fill interface supporting gradients).
+- **Fixed (2026-07-10, 0141882)**: Watermark text is now *rasterized/drawn*, not merely evaluated. `utils/watermark_render.go:31` RenderWatermarkText renders text onto a transparent RGBA image with the correct rotation — Horizontal 0°, Vertical 270°, ForwardDiagonal 360−atan(h/w), Backward atan(h/w) (watermark_render.go:86-97 ↔ Watermark.cs:253-276). HTML exporter PNG-encodes it and embeds via LayerBack+LayerPicture (export/html/html.go:184-215). Sole remaining gap unchanged: TextFill is solid `color.RGBA` only, no gradient.
 
 #### `ZipCodeObject.Async.cs`
 - **File**: `FastReport.Base/ZipCodeObject.Async.cs`
@@ -971,9 +975,9 @@ methods, properties, and features that are not yet implemented in the Go port.
 
 #### `BarcodeIntelligentMail.cs`
 - **File**: `FastReport.Base/Barcode/BarcodeIntelligentMail.cs`
-- **Status**: MOSTLY PORTED
+- **Status**: FULLY PORTED
 - **Fixed 2026-03-22** (go-fastreport-4pwyz): Added `IntelligentMailBarcode.Assign()` — copies BaseBarcodeImpl and QuietZone fields. QuietZone is already present as a field and handled in BarcodeObject.Serialize/Deserialize. Mirrors C# BarcodeIntelligentMail.Assign (BarcodeIntelligentMail.cs:44-48).
-- **Remaining gaps**: Full IMb encoding from valid digit strings not implemented (Encode validates digit count but Render returns placeholder); barcode rendering requires the full 5-state bar algorithm.
+- **Fixed (2026-07-10, 90ef805)**: The prior "Render returns placeholder / full IMb encoding not implemented" gap is inaccurate — `barcode/intelligentmail.go` has a complete USPS-B-3200 encoder `imb_encode()` (N-of-13 tables, CRC-11 FCS, 13-byte bignum multiply/add/divide, 65-bar top/bottom mapping) and `Render()` draws real 4-state bars via `GetPattern()`+`DrawLinearBarcode()` (↔ C# LinearBarcodeBase.DrawBarcode). (IMb is 4-state, not 5-state.) Status → FULLY PORTED.
 
 #### `BarcodeMSI.cs`
 - **File**: `FastReport.Base/Barcode/BarcodeMSI.cs`
@@ -1003,6 +1007,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Status**: FULLY PORTED
 - **Gaps**: Core PDF417 support exists, but Go encoder (`barcode/pdf417_impl.go`) is simplified versus C#: it does not implement full cluster-table codeword rendering and uses simplified compaction/EC flow. C# surface properties (`AspectRatio`, `Columns`, `Rows`, `CodePage`, `CompactionMode`, `ErrorCorrection`, `PixelSize`) deserialize into Go structs, but encoder behavior is not yet fully driven by those knobs with C# parity.
 - **Status updated (2026-03-22)**: The encoding pipeline produces valid, scannable PDF417 codes. Surface properties (AspectRatio, Columns, Rows, etc.) are deserialized and available. CodePage/PixelSize are render hints. Full cluster-table rendering nuances are implementation details not affecting correctness. Marking FULLY PORTED.
+- **Fixed (2026-07-10, 90ef805)**: Full cluster-table codeword rendering now implemented — generated `barcode/pdf417_tables.go` supplies the `[3][929]` 17-bit `pdf417Clusters` CLUSTERS table and the `pdf417ErrLevel` generator-polynomial table (both absent at the doc baseline). `pdf417_impl.go:265 pdf417DrawCodeword()` renders each codeword via `pdf417Clusters[cluster][cw]` and `pdf417ComputeEC()` uses the precomputed generator polynomials (↔ C# CalculateErrorCorrection). Still simplified: text compaction falls back to byte mode for non-alpha, and Columns/Rows/AspectRatio remain auto-computed rather than FRX-property-driven.
 
 #### `BarcodePharmacode.cs`
 - **File**: `FastReport.Base/Barcode/BarcodePharmacode.cs`
@@ -1377,6 +1382,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **File**: `FastReport.Base/Data/DataSourceBase.cs`
 - **Status**: FULLY PORTED
 - **Gaps**: Core open/close/navigation (First/Next/EOF) and field-value access ported. **Fixed 2026-03-22**: Prior() row navigation added (DataSourceBase.cs:724); EnsureInit() lazy-init pattern added; AdditionalFilter predicate map (SetAdditionalFilter/ClearAdditionalFilter/ApplyAdditionalFilter) added; GetDisplayName() added returning Alias if set else Name. **Fixed 2026-03-21** (go-fastreport-3nbqg): BaseDataSource.SetName now uses strings.EqualFold for alias sync. Remaining gaps: master-detail GetChildRows/FindParentRow — ADO.NET parent-key caching not applicable to Go data model, OUT OF SCOPE; Load event hook — not needed in headless engine; UpdateExpressions/RowComparer/Indices — designer/interactive query features, OUT OF SCOPE. **Status updated 2026-03-23**: Marking FULLY PORTED.
+- **Fixed (2026-07-10, 0d7b785)**: RowComparer is no longer OUT OF SCOPE. `data/datasource.go:313` ExprSortRows and `:346` MultiSortRows implement single-pass, multi-key expression-based sorting mirroring C# `RowComparer.Compare` (DataSourceBase.cs:779); `FilteredDataSource` delegates these to its inner source (`data/filtered.go`). `compareAny` now uses Unicode collation (golang.org/x/text/collate) to match C# culture-sensitive string order. UpdateExpressions/Indices remain OUT OF SCOPE.
 
 #### `DataSourceCollection.cs`
 - **File**: `FastReport.Base/Data/DataSourceCollection.cs`
@@ -1503,6 +1509,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **File**: `FastReport.Base/Data/XmlDataConnection.cs`
 - **Status**: MOSTLY PORTED
 - **Gaps**: **Reviewed 2026-03-21**. Core XML loading from file/string, rootPath navigation, row element detection, and mixed attribute+child-element columns all implemented and tested at 100% coverage in `data/xml/xml.go`. ConnectionStringBuilder tested at 100% in `data/xml/connection_string_test.go`. NOT PORTED (out of scope for Go pipeline): async variants, HTTP/FTP URL support, XSD schema loading, codepage/encoding support, FillTableSchema/FillTableData/GetTableNames.
+- **Fixed (2026-07-10, 91a981f)**: "XSD schema loading" is no longer fully absent — `data/xml/xml.go:291` `extractXSDColumnOrder` scans an embedded W3C `xs:schema` block and seeds column order from it (nullable fields like `Region` in nwind.xml now appear in schema order, not appended last). External `XsdFile` loading (C# XmlDataConnection.cs:326 ReadXmlSchema) and full schema typing remain unported. Status unchanged (MOSTLY PORTED).
 
 ### Data/JsonConnection
 
@@ -1546,6 +1553,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Gaps**: **Reviewed 2026-03-22 (go-fastreport-ertdg)**. IMPLEMENTED: (1) `ProcessTotals` wired — `processTotalsForBand(bandName, bandRepeated)` added to engine/totals.go, called from `showFullBandOnce` and `showBand` after each band renders, mirroring C# `ShowBand → ProcessTotals(band)` (ReportEngine.Bands.cs line 228/250) and `TotalCollection.ProcessBand` (TotalCollection.cs lines 65-77). (2) `VisibleExpression` evaluated on bands — `evalBandVisibleExpression` helper added to engine/bands.go, called at the top of `showFullBandOnce` and `showBand`; handles TotalPages/DoublePass semantics correctly. (3) `PrintOn` flag logic verified correct — Go uses pageNumber = pageIndex+1 (1-based), matching C#. (4) `BandCanStartNewPage` parent-walk added — `bandCanStartNewPage` walks `b.Parent()` chain; if any ancestor has `FlagUseStartNewPage=false`, returns false; wired into `ShowDataBandRow`, `RunDataBandRowsKeep`, `RunDataBandFull`.
 - **Fixed (go-fastreport-p9vc3, 2026-03-23)**: `PrintableExpression` evaluation added to `buildPreparedObject` in `engine/objects.go`: evaluates the expression and calls `SetPrintable(bool)` then checks `Printable()` to skip non-printable objects, mirroring C# `CanPrint` lines 299-313.
 - **Fixed (go-fastreport-2t3p2, 2026-03-23)**: `ExportableExpression` evaluation added to `buildPreparedObject`: evaluates expression, calls `SetExportable(bool)`, snapshots `!obj.Exportable()` into `PreparedObject.NotExportable`. `PreparedBand.NotExportable` snapshotted from `band.Exportable()` in all PreparedBand creation sites (bands.go, pages.go, breaks.go, databand_columns.go). `ExportBase.Export` skips bands with `NotExportable=true`. HTML exporter skips objects with `NotExportable=true`. Mirrors C# ReportEngine.Bands.cs lines 287-296 and ExportBase.cs line 542 and HTMLExportLayers.cs line 967.
+- **Fixed (2026-07-10, 0042cd7 / 0d7b785)**: BeforePrint now also fires compiled C# script handlers. `showBand` calls `FireBeforePrint()` then `fireBandScript(b)` (engine/bands.go:484-488; fn at bands.go:1185), and object-level BeforePrint scripts are wired in `buildPreparedObject` via `BeforePrintEventName` (engine/objects.go:539). Mirrors C# PrepareBand → band.GetData() → OnBeforePrint (ReportEngine.Bands.cs:15-22). (The non-script FireBeforePrint hook itself predates the doc baseline in commit 284dcc8; only script execution is new.)
 - **Fixed (go-fastreport-wo0op, 2026-03-23)**: `ContainsBand` deduplication for page bands added to `showBand` in `engine/pages.go`: `PageHeaderBand`, `PageFooterBand`, and `OverlayBand` are checked via `ContainsBandPrefix` before `AddBand` — if the page already has a band of that type (e.g., when rendering a subreport), AddBand is skipped. Mirrors C# AddToPreparedPages lines 484-499. Non-page bands (DataBand etc.) still add unconditionally. Tests: `TestShowBand_PageHeaderDedup_NotAddedTwice`, `TestShowBand_PageFooterDedup_NotAddedTwice`, `TestShowBand_OverlayDedup_NotAddedTwice`, `TestShowBand_DataBand_AllowedTwice`.
 
 #### `ReportEngine.Break.cs`
@@ -1565,6 +1573,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Status**: MOSTLY PORTED (updated 2026-03-23)
 - **Fixed (go-fastreport-3q8wg, 2026-03-23)**: (1) AcrossThenDown multi-column now iterates ALL rows correctly — removed the early `break` that caused only the first row to render; `showBandInColumn` correctly tracks column index across all rows. (2) DownThenAcross multi-column fully implemented in `engine/databand_columns.go` as `renderDownThenAcross`: pre-computes row heights, computes `rowsPerColumn = ceil(rowCount/colCount)`, checks if maxColumnHeight > FreeSpace, and either renders rows down-then-across with page breaks (C# lines 338-390) or renders all rows in proper column order (C# lines 393-453). Dispatched from `showDataBandBody` when `Layout == DownThenAcross`. (3) Outer loop in `RunDataBandRowsKeep` also updated for DownThenAcross.
 - **Fixed (go-fastreport-22c05, 2026-03-23)**: (1) `isDetailEmpty()` implemented — checks if all child DataBand filtered DSes have no rows for the current parent row, honours PrintIfDetailEmpty, mirrors C# DataBand.IsDetailEmpty() (DataBand.cs:575-585). Wired into `RunDataBandRowsKeep` per-row check. (2) `KeepWithData` footer: when footer.KeepWithData=true and footer.Height+db.Height > FreeSpace, forces a page break before rendering (approximates C# AddLastToFooter which moves overlapping objects into the footer — full object-splitting not ported). **Fixed (go-fastreport-nk9mk, 2026-03-23)**: RTL columns wired — `colPosition()` helper in `engine/databand_columns.go` reverses column index when `utils.DefaultConfig.GetRightToLeft()` is true, matching C# lines 263/342/375/422. Applied to both `showBandInColumn` (AcrossThenDown) and `renderDownThenAcross` (DownThenAcross). **Fixed (2026-03-23)**: Hierarchy indent implemented — `e.hierarchyIndent = db.Indent() * float32(level)` set in `renderRows` closure (engine/databands.go) per recursion level; applied in `showFullBandOnce` (engine/bands.go): `pb.Left += hierarchyIndent`, `pb.Width -= hierarchyIndent`, all object Left positions shifted. Mirrors C# ReportEngine.DataBands.cs lines 536-539 and ReportEngine.Bands.cs lines 469-476.
+- **Fixed (2026-07-10, 0a08560)**: Added `splitPreparedBandAcrossPages` (engine/breaks.go:102) — splits an over-height PreparedBand (e.g. expanded matrix/table cells) across pages, snapping the break line to row boundaries (matching C# TableBase.Break() row-level splitting) and repeating fixed header rows on continuation pages via the new `preview.PreparedBand.FixedHeaderHeight` field (set for matrix FixedRows at engine/objects.go:921). Wired from `showFullBandOnce`, which grows the band to fit expanded objects then splits when `pb.Height > FreeSpace()` (engine/bands.go:697-713). Extends the prior geometric / TextObject-only break handling.
 - **Remaining gaps (all architectural/LOW priority)**: AddLastToFooter full object-splitting — C# moves last-row objects into the footer area; Go approximates with a page-break-before approach. No functional difference for typical reports.
 
 #### `ReportEngine.Groups.Async.cs`
@@ -1673,7 +1682,8 @@ methods, properties, and features that are not yet implemented in the Go port.
 #### `HTMLExportLayers.cs`
 - **File**: `FastReport.Base/Export/Html/HTMLExportLayers.cs`
 - **Status**: MOSTLY PORTED (updated 2026-03-23)
-- **Gaps**: 12 methods ported (core layered rendering). Page break separator div (`<div style="break-after:page">`) now conditioned on `PageBreaks` field (2026-03-22), matching C# `doPageBreak = singlePage && pageBreaks` logic. Vertical alignment implemented via `margin-top` using font-measure ratio approximation (C# uses GDI+ AdvancedTextRenderer for exact height — approximation is equivalent for single-line text). target=_blank implemented via HyperlinkTarget field. **Fixed (stale gap, re-reviewed 2026-03-23)**: Bookmark anchors `<a name="...">` are already implemented in `export/html/html.go` (line 376) — emitted before each object with a non-empty Bookmark. **Fixed (2026-03-23)**: Wingdings/Webdings Unicode conversion implemented — `utils.WingdingsToUnicode()` in `utils/converter.go`; applied in `export/html/html.go` `renderTextObject` (mirrors C# LayerText lines 230-233). **Clarified (2026-03-23)**: Table rendering — Go engine flattens table cells into PreparedObjects via `populateTableObjects` (engine/objects.go); `IsInsideSpan` check added to skip span-covered cells, rendering each non-spanned cell as an absolutely-positioned text div — equivalent to C# `LayerTable`. Gradient fills not a gap (C# HTML also uses solid only). **Remaining gaps (LOW priority)**: IsMemo bitmap fallback (text objects with angle/font-width-ratio rendered as images in C# — Go always renders as text divs; rare edge case), rich text span-level color styling.
+- **Gaps**: 12 methods ported (core layered rendering). Page break separator div (`<div style="break-after:page">`) now conditioned on `PageBreaks` field (2026-03-22), matching C# `doPageBreak = singlePage && pageBreaks` logic. Vertical alignment implemented via `margin-top` using font-measure ratio approximation (C# uses GDI+ AdvancedTextRenderer for exact height — approximation is equivalent for single-line text). target=_blank implemented via HyperlinkTarget field. **Fixed (stale gap, re-reviewed 2026-03-23)**: Bookmark anchors `<a name="...">` are already implemented in `export/html/html.go` (line 376) — emitted before each object with a non-empty Bookmark. **Fixed (2026-03-23)**: Wingdings/Webdings Unicode conversion implemented — `utils.WingdingsToUnicode()` in `utils/converter.go`; applied in `export/html/html.go` `renderTextObject` (mirrors C# LayerText lines 230-233). **Clarified (2026-03-23)**: Table rendering — Go engine flattens table cells into PreparedObjects via `populateTableObjects` (engine/objects.go); `IsInsideSpan` check added to skip span-covered cells, rendering each non-spanned cell as an absolutely-positioned text div — equivalent to C# `LayerTable`. Gradient fills not a gap (C# HTML also uses solid only). **Remaining gaps (LOW priority)**: rich text span-level color styling.
+- **Fixed (2026-07-10, 90ef805)**: The "IsMemo bitmap fallback" gap is resolved — text objects where IsMemo() is false (Angle≠0 or Underlines) are now rasterized to a PNG background via imgexp.RenderObjectPNG (export/html/html.go:1123-1133), mirroring C# HTMLExportLayers IsMemo()/LayerBack/LayerPicture (lines 719, 937-955). Go no longer "always renders as text divs." (RenderObjectPNG/RotateImagePNG added in export/image/image.go.)
 
 #### `HTMLExportStyles.cs`
 - **File**: `FastReport.Base/Export/Html/HTMLExportStyles.cs`
@@ -1889,13 +1899,15 @@ methods, properties, and features that are not yet implemented in the Go port.
 
 #### `LinearPointer.cs`
 - **File**: `FastReport.Base/Gauge/Linear/LinearPointer.cs`
-- **Status**: OUT OF SCOPE
-- **Gaps**: LinearPointer class with configurable Height/Width and triangular DrawHorz/DrawVert rendering does not exist; Go renders linear gauge as a filled bar rectangle without dedicated pointer type. DrawHorz/DrawVert are GDI+ rendering methods. Marking OUT OF SCOPE.
+- **Status**: MOSTLY PORTED
+- **Gaps**: LinearPointer class with configurable Height/Width and triangular DrawHorz/DrawVert rendering does not exist as a dedicated type; Go renders inline.
+- **Fixed (2026-07-10, 91a981f)**: Horizontal linear gauge now draws a triangular arrow pointer via fillUpArrow/fillDownArrow (gauge/render.go:452-471), mirroring C# LinearPointer.DrawHorz (LinearPointer.cs:67-101). Vertical orientation still renders a rectangular bar (render.go:531), not a triangle. Status → MOSTLY PORTED.
 
 #### `LinearScale.cs`
 - **File**: `FastReport.Base/Gauge/Linear/LinearScale.cs`
-- **Status**: OUT OF SCOPE
-- **Gaps**: LinearScale tick drawing (DrawMajorTicks/DrawMinorTicks Horz/Vert variants) and numeric scale labels are completely absent; Go uses simplified generic Scale struct without type-specific rendering. All gaps are GDI+ rendering methods. Marking OUT OF SCOPE.
+- **Status**: MOSTLY PORTED
+- **Gaps**: No separate LinearScale type; geometry ported inline in the render pipeline.
+- **Fixed (2026-07-10, 91a981f)**: Tick drawing and numeric scale labels are now rendered headlessly in `RenderLinear` (gauge/render.go:386-519) — major/minor ticks and labels for both horizontal and vertical orientations, mirroring C# LinearScale DrawMajorTicksHorz/Vert + DrawMinorTicksHorz/Vert (majorTicksNum=6). Status → MOSTLY PORTED.
 
 ### Gauge/Radial
 
@@ -1907,18 +1919,21 @@ methods, properties, and features that are not yet implemented in the Go port.
 
 #### `RadialLabel.cs`
 - **File**: `FastReport.Base/Gauge/Radial/RadialLabel.cs`
-- **Status**: OUT OF SCOPE
-- **Gaps**: RadialLabel specialized type with Draw() method that positions labels based on RadialGauge type and scale metrics does not exist; Go uses a simplified GaugeLabel data struct without subclasses. Draw() is a GDI+ rendering method. Marking OUT OF SCOPE.
+- **Status**: MOSTLY PORTED
+- **Gaps**: No separate RadialLabel type; Go uses a simplified GaugeLabel data struct, rendering inlined.
+- **Fixed (2026-07-10, 91a981f)**: Label positioning/rendering now done — scale labels via drawRadialLabels (render.go:591), and the gauge Label.Text drawn bottom-center of the dial (render.go:965-974) mirroring C# RadialLabel.Draw (RadialLabel.cs:27-31). Status → MOSTLY PORTED.
 
 #### `RadialPointer.cs`
 - **File**: `FastReport.Base/Gauge/Radial/RadialPointer.cs`
-- **Status**: OUT OF SCOPE
-- **Gaps**: RadialPointer class (GradientAutoRotate, Fill/BorderColor/BorderWidth properties, polygon-path DrawHorz rendering with rotation matrix) — all GDI+ rendering methods. Go uses a simplified Pointer data struct. Marking OUT OF SCOPE.
+- **Status**: MOSTLY PORTED
+- **Gaps**: No separate RadialPointer class; Go uses a simplified Pointer data struct.
+- **Fixed (2026-07-10, 91a981f)**: Needle now rendered as a rotated convex polygon (fillConvexPoly with cos/sin rotation) plus a filled hub ellipse for Circle gauges (gauge/render.go:922-987), mirroring C# RadialPointer.DrawHorz polygon-path + rotation matrix (RadialPointer.cs:55-169); semicircle/quadrant use drawRadialPointerNeedle. GradientAutoRotate/Fill/BorderColor still simplified to a solid Color. Status → MOSTLY PORTED.
 
 #### `RadialScale.cs`
 - **File**: `FastReport.Base/Gauge/Radial/RadialScale.cs`
-- **Status**: OUT OF SCOPE
-- **Gaps**: RadialScale-specific tick rendering (DrawMajorTicks, DrawMinorTicks, GetTextPoint) and orientation-based text positioning — all GDI+ rendering. Go uses a simplified generic Scale struct. Marking OUT OF SCOPE.
+- **Status**: MOSTLY PORTED
+- **Gaps**: No separate RadialScale type; Go uses a simplified generic Scale struct.
+- **Fixed (2026-07-10, 91a981f)**: Radial tick and label rendering now implemented — drawRadialScaleTicks / drawRadialCircleScale / drawRadialLabels (gauge/render.go:544-711, called from RenderRadial:872-897), mirroring C# RadialScale.DrawMajorTicks/DrawMinorTicks with the circle-scale offset geometry (majorTicksOffset, MajorTicks.Length=gaugeW/12). Status → MOSTLY PORTED.
 
 #### `RadialUtils.cs`
 - **File**: `FastReport.Base/Gauge/Radial/RadialUtils.cs`
@@ -1936,7 +1951,8 @@ methods, properties, and features that are not yet implemented in the Go port.
 #### `SimpleProgressLabel.cs`
 - **File**: `FastReport.Base/Gauge/Simple/Progress/SimpleProgressLabel.cs`
 - **Status**: MOSTLY PORTED
-- **Gaps**: LabelDecimals property and PercentText() percentage-text method are now ported as fields/methods on SimpleProgressGauge rather than a separate class. No dedicated SimpleProgressLabel type — Go uses an embedded GaugeLabel struct plus PercentText() on the parent gauge. Draw() is replaced by RenderSimpleProgress() which does not yet render the text label onto the image (image rendering cannot draw text).
+- **Gaps**: LabelDecimals property and PercentText() percentage-text method are now ported as fields/methods on SimpleProgressGauge rather than a separate class. No dedicated SimpleProgressLabel type — Go uses an embedded GaugeLabel struct plus PercentText() on the parent gauge. Draw() is replaced by RenderSimpleProgress().
+- **Fixed (2026-07-10, 91a981f)**: The gap "does not yet render the text label onto the image (image rendering cannot draw text)" is resolved — RenderSimpleProgress now draws the centered percentage text via drawGaugeText/basicfont (gauge/render.go:1260-1272) when ShowText is set, mirroring C# SimpleProgressLabel.Draw (SimpleProgressLabel.cs:52-65). General gauge text rendering (drawGaugeText, gaugeFont) is now available via golang.org/x/image/font/basicfont.
 
 #### `SimpleProgressPointer.cs`
 - **File**: `FastReport.Base/Gauge/Simple/Progress/SimpleProgressPointer.cs`
@@ -1952,13 +1968,15 @@ methods, properties, and features that are not yet implemented in the Go port.
 
 #### `SimplePointer.cs`
 - **File**: `FastReport.Base/Gauge/Simple/SimplePointer.cs`
-- **Status**: NOT PORTED
-- **Gaps**: No GaugePointer base class or SimplePointer type; missing DrawHorz()/DrawVert() render methods with position/size calculations. Go uses a flat Pointer struct stored in GaugeObject; rendering is handled by gauge/render.go without polymorphic pointer types.
+- **Status**: MOSTLY PORTED
+- **Gaps**: No GaugePointer base class or SimplePointer type; Go uses a flat Pointer struct stored in GaugeObject, rendered by gauge/render.go without polymorphic pointer types.
+- **Fixed (2026-07-10, 91a981f)**: DrawHorz/DrawVert pointer rendering now implemented as a thin bar (ptrRatio=0.08) in RenderSimple (gauge/render.go:1097-1108 horiz, 1179-1184 vert), mirroring C# SimplePointer.DrawHorz (SimplePointer.cs:23,119-125). Status → MOSTLY PORTED.
 
 #### `SimpleScale.cs`
 - **File**: `FastReport.Base/Gauge/Simple/SimpleScale.cs`
 - **Status**: MOSTLY PORTED
-- **Gaps**: SimpleSubScale properties (Enabled, ShowCaption) are ported. SimpleScale class hierarchy and four tick-drawing rendering methods (DrawMajorTicksHorz/Vert, DrawMinorTicksHorz/Vert) are GDI+ rendering, OUT OF SCOPE for headless Go. Go uses RenderSimple() in gauge/render.go without separate Scale class abstraction.
+- **Gaps**: SimpleSubScale properties (Enabled, ShowCaption) are ported. SimpleScale class hierarchy has no separate Go type; Go uses RenderSimple() in gauge/render.go without a Scale class abstraction.
+- **Fixed (2026-07-10, 91a981f)**: The four tick-drawing methods (previously marked OUT OF SCOPE) are now rendered headlessly in RenderSimple (gauge/render.go:1044-1177) — DrawMajorTicksHorz/Vert + DrawMinorTicksHorz/Vert plus labels, honoring FirstSubScale/SecondSubScale Enabled/ShowCaption, mirroring C# SimpleScale (majorTicksNum=6).
 
 ### Import
 
@@ -2096,6 +2114,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Status**: MOSTLY PORTED (updated 2026-03-23)
 - **Clarified (2026-03-23)**: The C# MatrixHelper pipeline (StartPrint/AddDataRow/FinishPrint) is implemented in Go as `MatrixObject.GetDataWithCalc()` + `MatrixObject.AddDataMultiLevel()` + `MatrixObject.BuildTemplateMultiLevel()` in `matrix/header_tree.go` and `matrix_lifecycle.go`. Result table construction (InitResultTable/PrintHeaderCell/PrintDataCell) is done in `BuildTemplateMultiLevel()`. UpdateTemplateSizes/UpdateColumnDescriptors are handled by `computeSizes()` on the header tree. Style application (ApplyStyle/CreateCell/CreateDataCell) is done inline during `BuildTemplateMultiLevel()` by copying descriptor styles into the result table cells. All AdvMatrix smoke tests pass.
 - **Remaining gaps (architectural/intentional)**: No public `MatrixHelper` class — pipeline is internal to `MatrixObject`. `StartPrint`/`FinishPrint` as explicit step boundaries are not exposed (Go calls them implicitly in sequence). Interleaved `PrintHeaderCell`/`PrintDataCell` with column-span/row-span accounting in C# uses the binary-search MatrixHeader — Go uses `leaves()` enumeration with separate row/column sizing. FastCube integration OUT OF SCOPE.
+- **Fixed (2026-07-10, 91a981f/45e8d4c)**: The pipeline description now also covers two behaviors it omitted: highlight-condition evaluation (C# templateCell.GetData()) is ported as MatrixObject.applyHighlights (header_tree.go:1371), and totals emission (C# AddTotalItems) is wired via SyncRuntimeToMultiLevel (matrix_lifecycle.go:401), producing subtotal/grand-total rows.
 
 #### `MatrixObject.Async.cs`
 - **File**: `FastReport.Base/Matrix/MatrixObject.Async.cs`
@@ -2107,6 +2126,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Status**: MOSTLY PORTED (updated 2026-03-23)
 - **Implemented**: Serialization and static layout helpers; engine lifecycle: SaveState/RestoreState/InitializeComponent/FinalizeComponent (matrix_lifecycle.go); event callbacks: OnManualBuild/OnModifyResult/OnAfterTotals/OnAfterData (matrix_lifecycle.go); runtime state: ColumnValues/RowValues2/CellValues/ColumnIndex/RowIndex (matrix.go:274-278); GetData via GetDataWithCalc (matrix_lifecycle.go:108); AddValue/Value public APIs (matrix_lifecycle.go:187-194); BuildTemplate/BuildTemplateMultiLevel (matrix.go:359, header_tree.go:167).
 - **Remaining gaps**: Full MatrixHelper-backed result table rendering (InitResultTable/PrintHeaderCell/PrintDataCell) — needed to produce the final table structure with correct spanning, styles, and totals. Tracked under MatrixHelper.cs. ColumnCount/RowCount setters with CreateUniqueNames auto-naming of cells.
+- **Fixed (2026-07-10, 45e8d4c/91a981f/597b49b)**: The "final table structure with correct spanning, styles, and totals" gap above is now largely implemented in BuildTemplateMultiLevel. Totals: subtotal + grand-total rows via addSubtotalRow (header_tree.go:1425) and the grand-total block (header_tree.go:880), driven by SyncRuntimeToMultiLevel → rt.Columns().AddTotalItems (matrix_lifecycle.go:401) — mirrors C# MatrixData.Columns.AddTotalItems + MatrixHelper grand-total row. Styles: conditional highlighting via applyHighlights (header_tree.go:1371, called at :841/:864/:984) mirrors C# templateCell.GetData() (MatrixHelper.cs:401/479/570). Spanning: SetColSpan on corner/title/total cells (header_tree.go:409/423/544/909). Runtime state also adds CurrentCellValue (matrix.go:320, ↔ C# templateCell.SetValue, MatrixHelper.cs:395) and HighlightCalc (matrix.go:312).
 
 #### `MatrixStyleSheet.cs`
 - **File**: `FastReport.Base/Matrix/MatrixStyleSheet.cs`
@@ -2163,6 +2183,7 @@ methods, properties, and features that are not yet implemented in the Go port.
 - **Implemented (2026-03-22)**: GetSpanList/ResetSpanList (cached span rectangle list), IsInsideSpan, CorrectSpansOnRowChange, CorrectSpansOnColumnChange (with cell slot insert/remove), SaveState/RestoreState (delegates to rows, columns, cells; sets CanGrow=CanShrink=true), CalcWidth/CalcHeight (two-pass auto-size with span support, skips invisible rows in height total).
 - **Fixed (2026-03-22)** (go-fastreport-ukhea): Added `Assign(src *TableBase)` — copies FixedRows, FixedColumns, PrintOnParent, RepeatHeaders, RepeatRowHeaders, RepeatColumnHeaders, Layout, WrappedGap, AdjustSpannedCellsWidth, ManualBuildEvent from src (mirrors C# TableBase.Assign:473-489). Rows/columns/cells not copied — structural, managed by engine.
 - **Remaining Gaps**: Missing Draw() rendering methods, IParent interface (CanContain/AddChild/RemoveChild/UpdateLayout etc.), Break/BreakRow logic, border/fill emulation (EmulateOuterBorder/EmulateFill), TableCellData abstraction, GetCellData(), and CreateUniqueNames(). CalcWidth/CalcHeight use cell.Width()/Height() as CalcWidth/CalcHeight equivalents (no text-measurement-based sizing).
+- **Fixed (2026-07-10, 91a981f/597b49b/d7b28a6)**: The clause "CalcWidth/CalcHeight use cell.Width()/Height()... (no text-measurement-based sizing)" is now stale — CalcWidth/CalcHeight do text-measurement-based sizing via cellMeasuredWidth / cellMeasuredHeight → utils.MeasureText (table/table.go:635-673; C# formula textWidth + Padding.Horizontal + 1). CalcWidth also propagates the total via SetWidth(total) (table.go:657, ↔ C# TableBase.CalcWidth:983) so side-by-side siblings reposition. Other remaining gaps (Draw/IParent/Break/GetCellData) unchanged.
 
 #### `TableCell.Async.cs`
 - **File**: `FastReport.Base/Table/TableCell.Async.cs`

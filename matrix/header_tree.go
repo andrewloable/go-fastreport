@@ -34,6 +34,17 @@ type HeaderItem struct {
 	// LevelSize is the number of header levels in the sub-tree rooted here
 	// (computed after all data is added; 1 for leaf nodes).
 	LevelSize int
+
+	// The fields below back the MatrixHeaderItem properties used by the
+	// AddValue/Find pipeline; see header_item.go for the accessors.
+	// C# source: FastReport.Base/Matrix/MatrixHeaderItem.cs.
+	parent     *HeaderItem // Parent
+	index      int         // Index (-1 when unset)
+	dataRowNo  int         // DataRowNo
+	anyValue   any         // Value (typed, as opposed to the string Value)
+	isTotal    bool        // IsTotal
+	pageBreak  bool        // PageBreak
+	isSplitted bool        // IsSplitted
 }
 
 // newHeaderItem creates a leaf node.
@@ -41,6 +52,7 @@ func newHeaderItem(value string) *HeaderItem {
 	return &HeaderItem{
 		Value:      value,
 		childIndex: make(map[string]int),
+		index:      -1,
 	}
 }
 

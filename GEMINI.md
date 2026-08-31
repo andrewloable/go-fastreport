@@ -41,9 +41,15 @@ This project is a pure Go port of the core functionality of **FastReport .NET Op
 - **Engine Execution**: The engine runs in a 3-phase pipeline. It supports a `DoublePass` mode to resolve `[TotalPages]` by running the report twice.
 - **Prepared Pages**: The engine output is a `preview.PreparedPages` collection, which is an immutable snapshot of the rendered report.
 
+## 🤖 Agent Execution Rules
+- **Foreground only.** Do all work yourself, in the foreground, in the current session.
+- **No background subagents.** Do not spawn subagents, fan work out to parallel agents, or push work into background tasks. Parallel agents edit the same files without seeing each other's changes.
+- For tasks touching many files, work through them sequentially in explicit phases instead.
+
 ## 📂 Directory Structure Highlights
 - `test-reports/`: Contains 100+ `.frx` sample files and data for smoke testing.
 - `original-dotnet/`: The reference C# implementation.
 - `porting-plan.md`: Detailed roadmap and architectural analysis.
+- `USAGE.md`: **The API guide for building applications with this library.**
 - `CLAUDE.md`: Specific guidance for AI agents (Claude Code, etc.).
 - `AGENTS.md`: Detailed instructions for the `bd` workflow.

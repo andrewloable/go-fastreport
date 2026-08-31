@@ -337,12 +337,28 @@ func (e *ExportBase) ExportToFile(pages *preview.PreparedPages, path string, exp
 	if err != nil {
 		return fmt.Errorf("export: create file %q: %w", path, err)
 	}
-	exportErr := e.Export(pages, f, exp)
+	// ExportBase.Export does not hand w to the concrete exporter — each one
+	// binds the writer in its own Export(pages, w) before delegating here.
+	// Going straight to e.Export would run a real exporter with a nil writer,
+	// so prefer the concrete method when there is one.
+	var exportErr error
+	if we, ok := exp.(writerExporter); ok {
+		exportErr = we.Export(pages, f)
+	} else {
+		exportErr = e.Export(pages, f, exp)
+	}
 	closeErr := f.Close()
 	if exportErr != nil {
 		return exportErr
 	}
 	return closeErr
+}
+
+// writerExporter is the concrete-exporter entry point: every exporter in
+// export/* exposes Export(pages, w), which binds the writer before delegating
+// to ExportBase.Export.
+type writerExporter interface {
+	Export(pages *preview.PreparedPages, w io.Writer) error
 }
 
 // ExportAndZip exports pages to a temporary file, packages the file into a ZIP

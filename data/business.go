@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/report"
@@ -137,6 +138,56 @@ func (b *BusinessObjectDataSource) RowCount() int { return len(b.rows) }
 
 // CurrentRowNo returns the 0-based current row index.
 func (b *BusinessObjectDataSource) CurrentRowNo() int { return b.rowIdx }
+
+// Prior moves the cursor one row backwards.
+// Mirrors BaseDataSource.Prior — C# DataSourceBase.Prior (DataSourceBase.cs:724).
+// No lower-bound check: callers must ensure position validity.
+func (b *BusinessObjectDataSource) Prior() { b.rowIdx-- }
+
+// SetCurrentRowNo positions the cursor at the given 0-based row index.
+// Mirrors BaseDataSource.SetCurrentRowNo — C# DataSourceBase.CurrentRowNo setter.
+// The engine seeks to the first row of each group through this method
+// (ReportEngine.Groups.cs line 226 / engine/groups.go); a data source without
+// it renders only the first group of a grouped report.
+func (b *BusinessObjectDataSource) SetCurrentRowNo(n int) { b.rowIdx = n }
+
+// MultiSortRows reorders rows using all keys in a single stable pass, so that
+// group-header conditions and DataBand sort specs are applied together.
+// Mirrors BaseDataSource.MultiSortRows — C# DataSourceBase.cs RowComparer.Compare.
+func (b *BusinessObjectDataSource) MultiSortRows(keys []SortKey) {
+	if len(keys) == 0 || len(b.rows) == 0 {
+		return
+	}
+	// KeyFn is defined over map rows, so materialise one only when needed.
+	asMap := func(row reflect.Value) map[string]any {
+		m := make(map[string]any, len(b.columns))
+		for _, c := range b.columns {
+			if v, err := fieldValue(row, c.Name); err == nil {
+				m[c.Name] = v
+			}
+		}
+		return m
+	}
+	slices.SortStableFunc(b.rows, func(x, y reflect.Value) int {
+		for _, k := range keys {
+			var av, bv any
+			if k.KeyFn != nil {
+				av, bv = k.KeyFn(asMap(x)), k.KeyFn(asMap(y))
+			} else {
+				av, _ = fieldValue(x, k.Column)
+				bv, _ = fieldValue(y, k.Column)
+			}
+			c := compareAny(av, bv)
+			if k.Descending {
+				c = -c
+			}
+			if c != 0 {
+				return c
+			}
+		}
+		return 0
+	})
+}
 
 // GetValue returns the value of the named column in the current row.
 // For struct rows, name is the field name (case-insensitive).

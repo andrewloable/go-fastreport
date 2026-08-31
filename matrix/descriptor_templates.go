@@ -23,7 +23,7 @@ import "github.com/andrewloable/go-fastreport/table"
 //
 // NOTE: These three fields extend the Descriptor struct. Because Go does not
 // allow adding fields to an existing struct in a different file, they are
-// stored on a per-instance extension attached via the descriptorExt map below.
+// stored on a per-instance extension held in an unexported struct field.
 // For callers that need the canonical C# fields, use the accessor helpers
 // on DescriptorExt.
 
@@ -87,12 +87,8 @@ func (h *HeaderDescriptorExt) Assign(src *HeaderDescriptorExt) {
 // ── HeaderDescriptor — embed DescriptorExt + HeaderDescriptorExt helpers ──────
 // HeaderDescriptor already exists in matrix.go. We extend it via two promoted
 // struct fields added below. Because Go structs cannot be altered in a separate
-// file we use standalone per-instance extension maps.
-
-// headerExtMap stores the HeaderDescriptorExt for each *HeaderDescriptor.
-// This avoids importing cgo or unsafe while still giving every descriptor its
-// own TemplateColumn/Row/Cell and TemplateTotalColumn/Row/Cell fields.
-var headerExtMap = make(map[*HeaderDescriptor]*HeaderDescriptorExt)
+// file we hang the extra fields off an unexported pointer field on each
+// descriptor (see matrix.go), created on demand.
 
 // HeaderExt returns the HeaderDescriptorExt for h, creating it if necessary.
 // Use this to get/set TemplateColumn, TemplateRow, TemplateCell,
@@ -102,12 +98,10 @@ var headerExtMap = make(map[*HeaderDescriptor]*HeaderDescriptorExt)
 //
 //	h.HeaderExt().TemplateCell = someCell
 func (h *HeaderDescriptor) HeaderExt() *HeaderDescriptorExt {
-	if ext, ok := headerExtMap[h]; ok {
-		return ext
+	if h.ext == nil {
+		h.ext = &HeaderDescriptorExt{}
 	}
-	ext := &HeaderDescriptorExt{}
-	headerExtMap[h] = ext
-	return ext
+	return h.ext
 }
 
 // Assign copies the Sort/Totals/TotalsFirst/PageBreak/SuppressTotals and the
@@ -117,9 +111,9 @@ func (h *HeaderDescriptor) HeaderExt() *HeaderDescriptorExt {
 func (h *HeaderDescriptor) Assign(src *HeaderDescriptor) {
 	// Base Descriptor fields (Expression + TemplateCell).
 	h.Expression = src.Expression
-	if srcExt, ok := headerExtMap[src]; ok {
-		h.HeaderExt().DescriptorExt.TemplateCell = srcExt.DescriptorExt.TemplateCell
-		h.HeaderExt().TemplateTotalCell = srcExt.TemplateTotalCell
+	if src.ext != nil {
+		h.HeaderExt().DescriptorExt.TemplateCell = src.ext.DescriptorExt.TemplateCell
+		h.HeaderExt().TemplateTotalCell = src.ext.TemplateTotalCell
 	}
 	// Header-specific fields.
 	h.Sort = src.Sort
@@ -129,17 +123,12 @@ func (h *HeaderDescriptor) Assign(src *HeaderDescriptor) {
 	h.SuppressTotals = src.SuppressTotals
 }
 
-// cellExtMap stores the DescriptorExt for each *CellDescriptor.
-var cellExtMap = make(map[*CellDescriptor]*DescriptorExt)
-
 // CellExt returns the DescriptorExt for c, creating it if necessary.
 func (c *CellDescriptor) CellExt() *DescriptorExt {
-	if ext, ok := cellExtMap[c]; ok {
-		return ext
+	if c.ext == nil {
+		c.ext = &DescriptorExt{}
 	}
-	ext := &DescriptorExt{}
-	cellExtMap[c] = ext
-	return ext
+	return c.ext
 }
 
 // ── MatrixData.Clear ──────────────────────────────────────────────────────────

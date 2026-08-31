@@ -2,6 +2,11 @@
 
 **go-fastreport** is a pure Go reporting library that ports the core functionality of [FastReport .NET Open Source](https://github.com/FastReports/FastReport) to Go. It provides a band-based report engine, multiple data source adapters, and export to HTML, PDF, and PNG.
 
+📖 **[USAGE.md](USAGE.md) — the full guide to using this library from Go.** Task
+recipes, the complete API surface, gotchas, and troubleshooting. Start there if
+you are building an application (or pointing an AI agent at this repo); this
+README covers the project itself.
+
 ---
 
 ## Features
@@ -158,6 +163,7 @@ Other working examples:
 
 | Example | Description |
 |---------|-------------|
+| [`examples/report_from_structs`](examples/report_from_structs) | Grouped report built in code from a Go slice, with totals and formats → HTML + PDF |
 | [`examples/frx_json`](examples/frx_json) | Load FRX + JSON data source + report variables |
 | [`examples/simple_html_report`](examples/simple_html_report) | Build a report entirely in code |
 | [`examples/json_datasource`](examples/json_datasource) | JSON data source standalone usage |

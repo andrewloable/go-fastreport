@@ -149,7 +149,12 @@ func loadNorthWindForReport(r *reportpkg.Report, raw []byte) {
 	xmlStr := string(raw)
 	dict := r.Dictionary()
 
-	// Find top-level element names (table names) in the XML.
+	// Find top-level element names (table names) in the XML. Every element
+	// name repeats once per row (and once per field), so dedupe before
+	// parsing — re-parsing the whole document per occurrence turned this
+	// helper into minutes of work.
+	seen := make(map[string]bool)
+
 	for _, line := range strings.Split(xmlStr, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "<") || strings.HasPrefix(line, "<?") ||
@@ -162,9 +167,10 @@ func loadNorthWindForReport(r *reportpkg.Report, raw []byte) {
 		}
 		name := line[1:end]
 		if name == "" || strings.Contains(name, "/") ||
-			name == "NewDataSet" || strings.HasPrefix(name, "xs:") {
+			name == "NewDataSet" || strings.HasPrefix(name, "xs:") || seen[name] {
 			continue
 		}
+		seen[name] = true
 
 		ds := xmldata.New(name)
 		ds.SetXML(xmlStr)

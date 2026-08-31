@@ -93,6 +93,10 @@ type HeaderDescriptor struct {
 	SuppressTotals bool
 	// TotalText is the label shown in the totals row/column (default: "Total").
 	TotalText string
+
+	// ext holds the template-binding fields (TemplateColumn/Row/Cell and the
+	// TemplateTotal* variants). Created on demand by HeaderExt().
+	ext *HeaderDescriptorExt
 }
 
 // NewHeaderDescriptor creates a HeaderDescriptor with the given expression and C# defaults.
@@ -114,6 +118,9 @@ type CellDescriptor struct {
 	Function AggregateFunction
 	// Percent controls percentage display (default: None).
 	Percent MatrixPercent
+
+	// ext holds the template-binding fields. Created on demand by CellExt().
+	ext *DescriptorExt
 }
 
 // NewCellDescriptor creates a CellDescriptor with the given expression and function.

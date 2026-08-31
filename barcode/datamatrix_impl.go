@@ -10,6 +10,7 @@ package barcode
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // -----------------------------------------------------------------------
@@ -796,11 +797,20 @@ func indexOf(s string, r rune) int {
 // -----------------------------------------------------------------------
 
 // dmPlacementCache caches placement arrays keyed by nrow*1000+ncol.
-var dmPlacementCache = map[int][]int16{}
+// Guarded by dmPlacementMu: barcodes are encoded from whichever goroutine is
+// rendering a report, and several reports may render concurrently.
+// The cached arrays are treated as read-only once published.
+var (
+	dmPlacementMu    sync.Mutex
+	dmPlacementCache = map[int][]int16{}
+)
 
 func dmDoPlacement(nrow, ncol int) []int16 {
 	key := nrow*1000 + ncol
-	if pc, ok := dmPlacementCache[key]; ok {
+	dmPlacementMu.Lock()
+	pc, ok := dmPlacementCache[key]
+	dmPlacementMu.Unlock()
+	if ok {
 		return pc
 	}
 	p := &dmPlacementState{
@@ -809,7 +819,9 @@ func dmDoPlacement(nrow, ncol int) []int16 {
 		array: make([]int16, nrow*ncol),
 	}
 	p.ecc200()
+	dmPlacementMu.Lock()
 	dmPlacementCache[key] = p.array
+	dmPlacementMu.Unlock()
 	return p.array
 }
 

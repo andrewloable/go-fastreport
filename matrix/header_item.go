@@ -24,131 +24,100 @@ import (
 	"sort"
 )
 
-// itemParent stores the parent pointer for each *HeaderItem.
-// Stored externally to avoid modifying the existing HeaderItem struct in
-// header_tree.go. Use ItemParent() and SetItemParent() to access.
-var itemParentMap = make(map[*HeaderItem]*HeaderItem)
+// The accessors below read and write per-item state stored on the HeaderItem
+// struct (see header_tree.go). They were previously backed by package-level
+// maps keyed by *HeaderItem, which made two concurrent report renders race on
+// shared global state and leaked every item that was ever created.
 
 // ItemParent returns the parent of item, or nil if it is the root.
 // C# source: MatrixHeaderItem.Parent property.
 func ItemParent(item *HeaderItem) *HeaderItem {
-	return itemParentMap[item]
+	if item == nil {
+		return nil
+	}
+	return item.parent
 }
 
 // SetItemParent sets the parent pointer for item.
 func SetItemParent(item *HeaderItem, parent *HeaderItem) {
-	if parent == nil {
-		delete(itemParentMap, item)
-	} else {
-		itemParentMap[item] = parent
-	}
+	item.parent = parent
 }
-
-// itemIndexMap stores the flat cell-array index for each *HeaderItem.
-// C# source: MatrixHeaderItem.Index property.
-var itemIndexMap = make(map[*HeaderItem]int)
 
 // ItemIndex returns the flat cell-array index for item (-1 if unset).
 // C# source: MatrixHeaderItem.Index property.
 func ItemIndex(item *HeaderItem) int {
-	if v, ok := itemIndexMap[item]; ok {
-		return v
+	if item == nil {
+		return -1
 	}
-	return -1
+	return item.index
 }
 
 // SetItemIndex sets the flat cell-array index for item.
 func SetItemIndex(item *HeaderItem, index int) {
-	itemIndexMap[item] = index
+	item.index = index
 }
-
-// itemIsTotalMap stores the IsTotal flag for each *HeaderItem.
-// C# source: MatrixHeaderItem.IsTotal property.
-var itemIsTotalMap = make(map[*HeaderItem]bool)
 
 // ItemIsTotal reports whether item is a "total" summary row/column.
 // C# source: MatrixHeaderItem.IsTotal property.
 func ItemIsTotal(item *HeaderItem) bool {
-	return itemIsTotalMap[item]
+	return item != nil && item.isTotal
 }
 
 // SetItemIsTotal sets the IsTotal flag for item.
 func SetItemIsTotal(item *HeaderItem, v bool) {
-	if v {
-		itemIsTotalMap[item] = true
-	} else {
-		delete(itemIsTotalMap, item)
-	}
+	item.isTotal = v
 }
-
-// itemDataRowNoMap stores the data source row number for each *HeaderItem.
-// C# source: MatrixHeaderItem.DataRowNo property.
-var itemDataRowNoMap = make(map[*HeaderItem]int)
 
 // ItemDataRowNo returns the data source row number for item.
 // C# source: MatrixHeaderItem.DataRowNo property.
 func ItemDataRowNo(item *HeaderItem) int {
-	return itemDataRowNoMap[item]
+	if item == nil {
+		return 0
+	}
+	return item.dataRowNo
 }
 
 // SetItemDataRowNo sets the data source row number for item.
 func SetItemDataRowNo(item *HeaderItem, n int) {
-	itemDataRowNoMap[item] = n
+	item.dataRowNo = n
 }
-
-// itemPageBreakMap stores the PageBreak flag for each *HeaderItem.
-// C# source: MatrixHeaderItem.PageBreak property.
-var itemPageBreakMap = make(map[*HeaderItem]bool)
 
 // ItemPageBreak reports whether item should trigger a page break.
 // C# source: MatrixHeaderItem.PageBreak property.
 func ItemPageBreak(item *HeaderItem) bool {
-	return itemPageBreakMap[item]
+	return item != nil && item.pageBreak
 }
 
 // SetItemPageBreak sets the PageBreak flag for item.
 func SetItemPageBreak(item *HeaderItem, v bool) {
-	if v {
-		itemPageBreakMap[item] = true
-	} else {
-		delete(itemPageBreakMap, item)
-	}
+	item.pageBreak = v
 }
-
-// itemIsSplittedMap stores the IsSplitted flag for each *HeaderItem.
-// C# source: MatrixHeaderItem.IsSplitted property.
-var itemIsSplittedMap = make(map[*HeaderItem]bool)
 
 // ItemIsSplitted reports whether item is a duplicate inserted for row-splitting.
 // C# source: MatrixHeaderItem.IsSplitted property (internal).
 func ItemIsSplitted(item *HeaderItem) bool {
-	return itemIsSplittedMap[item]
+	return item != nil && item.isSplitted
 }
 
 // SetItemIsSplitted sets the IsSplitted flag for item.
 func SetItemIsSplitted(item *HeaderItem, v bool) {
-	if v {
-		itemIsSplittedMap[item] = true
-	} else {
-		delete(itemIsSplittedMap, item)
-	}
+	item.isSplitted = v
 }
 
-// itemAnyValueMap stores the typed (any) value for header items used in the
-// AddValue pipeline. The existing HeaderItem.Value holds the string display
-// value; this map holds the original typed value for aggregation key matching.
-// C# source: MatrixHeaderItem.Value property (object type in C#).
-var itemAnyValueMap = make(map[*HeaderItem]any)
-
 // ItemAnyValue returns the typed value for item (used in Find/binary-search).
+// The exported HeaderItem.Value holds the string display value; this holds the
+// original typed value used for aggregation key matching.
 // C# source: MatrixHeaderItem.Value (object).
 func ItemAnyValue(item *HeaderItem) any {
-	return itemAnyValueMap[item]
+	if item == nil {
+		return nil
+	}
+	return item.anyValue
 }
 
 // SetItemAnyValue sets the typed value for item.
 func SetItemAnyValue(item *HeaderItem, v any) {
-	itemAnyValueMap[item] = v
+	item.anyValue = v
 }
 
 // ItemValues returns the path of ancestor values from outermost to this item.

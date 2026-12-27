@@ -1,10 +1,10 @@
 package engine
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/band"
+	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/expr"
 )
 
@@ -134,19 +134,7 @@ func sanitizeFilterIdent(s string) string {
 // so that filter expressions like [OrderID] == 10278 evaluate correctly when
 // the underlying datasource stores everything as strings (e.g. XML datasource).
 func coerceValue(v any) any {
-	s, ok := v.(string)
-	if !ok {
-		return v // already a non-string type — return as-is
-	}
-	// Try integer first.
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return i
-	}
-	// Try float.
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return f
-	}
-	return s
+	return data.CoerceNumeric(v)
 }
 
 // sanitizeFilterExpr replaces [Name] tokens in a filter expression with their

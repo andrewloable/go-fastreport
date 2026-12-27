@@ -3,7 +3,6 @@ package reportpkg
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
@@ -370,17 +369,7 @@ type columnarDataSource interface {
 // that arithmetic expressions like [UnitPrice] * [Quantity] evaluate correctly
 // when the underlying datasource stores all values as strings (e.g. XML).
 func coerceCalcValue(v any) any {
-	s, ok := v.(string)
-	if !ok {
-		return v
-	}
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return i
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return f
-	}
-	return s
+	return data.CoerceNumeric(v)
 }
 
 // injectRelatedFields traverses all relations in the dictionary where currentDS

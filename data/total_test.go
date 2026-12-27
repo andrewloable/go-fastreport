@@ -484,3 +484,52 @@ func TestAggregateTotal_ResetOnReprint_CanBeDisabled(t *testing.T) {
 		t.Error("ResetOnReprint should be false after setting")
 	}
 }
+
+// -----------------------------------------------------------------------
+// Sum/Avg precision
+// -----------------------------------------------------------------------
+
+func TestAggregateTotal_SumAvg_NoRoundingNoise(t *testing.T) {
+	tenth := make([]any, 10)
+	for i := range tenth {
+		tenth[i] = 0.1
+	}
+	for _, tc := range []struct {
+		name string
+		typ  data.TotalType
+		add  []any
+		want float64
+	}{
+		{"sum", data.TotalTypeSum, []any{0.1, 0.2}, 0.3},
+		{"sum of tenths", data.TotalTypeSum, tenth, 1},
+		{"cancellation", data.TotalTypeSum, []any{1e16, 0.1, -1e16}, 0.1},
+		{"avg", data.TotalTypeAvg, []any{0.1, 0.2, 0.3}, 0.2},
+		{"large integers", data.TotalTypeSum, []any{int64(9007199254740000), int64(991)}, 9007199254740991},
+		{"large integer avg", data.TotalTypeAvg, []any{int64(9007199254740991)}, 9007199254740991},
+		{"infinity", data.TotalTypeSum, []any{math.Inf(1), 1.5}, math.Inf(1)},
+		{"min is not rounded", data.TotalTypeMin, []any{0.1 + 0.20000000000000001}, 0.1 + 0.20000000000000001},
+		{"max is not rounded", data.TotalTypeMax, []any{1.2345678901234567}, 1.2345678901234567},
+	} {
+		tot := data.NewAggregateTotal("S")
+		tot.TotalType = tc.typ
+		for _, v := range tc.add {
+			_ = tot.Add(v)
+		}
+		if got := tot.Value(); got != tc.want {
+			t.Errorf("%s: Value = %v, want %v", tc.name, got, tc.want)
+		}
+
+		// The same values split over a keep give the same result.
+		kept := tot.Clone()
+		kept.IsPageFooter = true
+		_ = kept.Add(tc.add[0])
+		kept.StartKeep()
+		for _, v := range tc.add[1:] {
+			_ = kept.Add(v)
+		}
+		kept.EndKeep()
+		if got := kept.Value(); got != tc.want {
+			t.Errorf("%s with keep: Value = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

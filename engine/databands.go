@@ -705,11 +705,16 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	for i := 0; !ds.EOF(); i++ {
 		idVal, _ := fullDS.GetValue(idCol)
 		parentVal, _ := fullDS.GetValue(parentCol)
-		rows = append(rows, rowSnapshot{
-			idx:      i,
-			id:       fmt.Sprintf("%v", idVal),
-			parentID: fmt.Sprintf("%v", parentVal),
-		})
+		row := rowSnapshot{idx: i}
+		if idVal != nil {
+			row.id = fmt.Sprint(idVal)
+		}
+		// A row that is its own parent is a root (C# MakeHierarchy,
+		// ReportEngine.DataBands.cs: "avoid wrong behavior if wrong data specified").
+		if parentVal != nil && fmt.Sprint(parentVal) != row.id {
+			row.parentID = fmt.Sprint(parentVal)
+		}
+		rows = append(rows, row)
 		if err := ds.Next(); err != nil {
 			break
 		}
@@ -728,7 +733,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	}
 	var roots []int
 	for i, row := range rows {
-		if row.parentID == "" || row.parentID == "0" || !idSet[row.parentID] {
+		if row.parentID == "" || !idSet[row.parentID] {
 			roots = append(roots, i)
 		}
 	}
@@ -741,6 +746,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	prevLevel := e.hierarchyLevel
 	prevRowNo := e.hierarchyRowNo
 
+	visited := make([]bool, len(rows)) // repeated ids can form a cycle
 	var renderRows func(indices []int, level int, prefix string) error
 	renderRows = func(indices []int, level int, prefix string) error {
 		// Set hierarchy indent for this level: each level indents by db.Indent() pixels.
@@ -752,6 +758,10 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 		defer func() { e.hierarchyIndent = saveIndent }()
 
 		for nth, idx := range indices {
+			if visited[idx] {
+				continue
+			}
+			visited[idx] = true
 			row := rows[idx]
 
 			if err := ds.First(); err != nil {
@@ -787,7 +797,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 
 			e.ShowFullBand(&db.BandBase)
 
-			if kidIndices, ok := children[row.id]; ok {
+			if kidIndices, ok := children[row.id]; ok && row.id != "" {
 				if err := renderRows(kidIndices, level+1, rowLabel); err != nil {
 					return err
 				}

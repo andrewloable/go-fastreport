@@ -387,3 +387,28 @@ func TestFlow_KeepTogetherInColumns(t *testing.T) {
 		t.Errorf("kept bands are in the wrong column: %v", left)
 	}
 }
+
+// ── Hierarchical band (ivs.8) ─────────────────────────────────────────────────
+
+func TestFlow_Hierarchy(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rows [][]any
+		want string
+	}{
+		{"own parent", [][]any{{1, 1}, {2, 1}}, "1 2"},
+		{"zero root", [][]any{{0, 0}, {1, 0}, {2, 1}}, "0 1 2"},
+		{"null parent", [][]any{{1, nil}, {2, 1}, {3, nil}}, "1 2 3"},
+		{"unknown parent", [][]any{{2, 7}, {3, 2}}, "2 3"},
+		{"cycle", [][]any{{1, 2}, {2, 1}, {3, nil}}, "3"}, // C#: no root leads to 1 and 2
+		{"cycle by repeated id", [][]any{{1, nil}, {2, 1}, {1, 2}}, "1 2 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ds := flowDS(t, "A", "I,P", c.rows...)
+			db := flowDataBand("D", "[A.I]", ds)
+			db.SetIDColumn("A.I")
+			db.SetParentIDColumn("A.P")
+			wantFlow(t, flowReport(db, ds), c.want)
+		})
+	}
+}

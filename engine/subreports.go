@@ -50,7 +50,9 @@ func (e *ReportEngine) renderSubreport(sr *object.SubreportObject) {
 		restore = func() {}
 	}
 
-	_ = e.runBands(bands)
+	if err := e.runBands(bands); err != nil {
+		e.fail(err)
+	}
 	restore()
 	e.masterDataBand = saveMaster
 }

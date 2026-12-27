@@ -107,6 +107,9 @@ type ReportEngine struct {
 	// aborted is set to true if the run is cancelled.
 	aborted bool
 
+	// runErr is the first error raised where it cannot be returned (see fail).
+	runErr error
+
 	// preparedPages is the output collection built during the run.
 	preparedPages *preview.PreparedPages
 
@@ -321,6 +324,15 @@ func (e *ReportEngine) Aborted() bool { return e.aborted }
 // Abort signals the engine to stop processing after the current band.
 func (e *ReportEngine) Abort() { e.aborted = true }
 
+// fail stops the run because of err, from code that has no error result
+// (groups and subreports). Run returns the first such error.
+func (e *ReportEngine) fail(err error) {
+	if e.runErr == nil {
+		e.runErr = err
+	}
+	e.aborted = true
+}
+
 // UnlimitedHeight returns whether the current page has unlimited (dynamic) height.
 // Mirrors C# ReportEngine.UnlimitedHeight property (ReportEngine.cs line 119-122):
 //
@@ -419,6 +431,7 @@ func (e *ReportEngine) Run(opts RunOptions) error {
 func (e *ReportEngine) runPhase1(resetDataState bool) error {
 	e.date = time.Now()
 	e.aborted = false
+	e.runErr = nil
 	e.startReportFired = false
 
 	// Seed system variables into the dictionary before data init.
@@ -692,7 +705,7 @@ func (e *ReportEngine) runReportPages() error {
 			return err
 		}
 	}
-	return nil
+	return e.runErr
 }
 
 // resetPageNumber resets the logical page counter for the second pass.

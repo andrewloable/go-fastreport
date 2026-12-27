@@ -433,7 +433,7 @@ func (e *ReportEngine) showGroupFooter(header *band.GroupHeaderBand) {
 //
 // KeepTogether/KeepWithData are handled per-group-instance in showGroupHeader/showGroupFooter
 // (not at the RunGroup level), matching the C# behaviour.
-func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
+func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) error {
 	db := groupBand.Data()
 
 	// If the DataBand was added to Objects() during deserialization instead of
@@ -448,7 +448,7 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
 		}
 	}
 	if db == nil {
-		return
+		return nil
 	}
 
 	// Resolve DataSource from alias if not already bound.
@@ -464,7 +464,7 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
 		}
 	}
 	if db.DataSourceRef() == nil {
-		return
+		return nil
 	}
 
 	// If the GroupFooterBand was added to Objects() instead of being set
@@ -480,6 +480,13 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
 
 	// Sort the data source by the group condition(s) before tree scan.
 	e.applyGroupSort(groupBand, db)
+
+	// Filtered-out rows must not take part in the grouping.
+	restoreFilter, err := e.applyBandFilter(db)
+	if err != nil {
+		return err
+	}
+	defer restoreFilter()
 
 	tree := e.makeGroupTree(groupBand)
 	// Reset the data source to the beginning so showGroupTree can iterate
@@ -503,6 +510,7 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) {
 	if p, ok := ds.(hasPrior); ok {
 		p.Prior()
 	}
+	return nil
 }
 
 // applyGroupSort sorts the DataBand's data source using a combined key list:

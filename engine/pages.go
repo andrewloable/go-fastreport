@@ -707,7 +707,9 @@ func (e *ReportEngine) runBands(bands []report.Base) error {
 				return err
 			}
 		case *band.GroupHeaderBand:
-			e.RunGroup(v)
+			if err := e.RunGroup(v); err != nil {
+				return err
+			}
 		default:
 			e.showBand(b)
 		}

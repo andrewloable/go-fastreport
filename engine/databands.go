@@ -161,6 +161,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			if db.KeepDetail() {
 				e.EndKeep()
 			}
+			e.fail(err)
 			return
 		}
 		restore()

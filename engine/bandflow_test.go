@@ -145,7 +145,7 @@ func TestFlow_FilterRelatedColumn(t *testing.T) {
 
 func TestFlow_FilterInvalidExpressionIsAnError(t *testing.T) {
 	for _, filter := range []string{"[A.Missing] > 3", "[A.V] >", "[A.V] > 3 +++"} {
-		for _, grouped := range []bool{false} {
+		for _, grouped := range []bool{false, true} {
 			ds := flowDS(t, "A", "V", []any{1}, []any{5})
 			db := flowDataBand("D", "[A.V]", ds)
 			db.SetFilter(filter)
@@ -187,3 +187,36 @@ func TestFlow_FilterMixedValues(t *testing.T) {
 	}
 }
 
+// ── Filter inside a group (ivs.2) ─────────────────────────────────────────────
+
+func TestFlow_FilterInGroup(t *testing.T) {
+	build := func(filter string) *reportpkg.Report {
+		// Group a has rows on both sides of the filter, b only filtered-out rows.
+		ds := flowDS(t, "A", "G,V", []any{"a", 1}, []any{"a", 5}, []any{"b", 2}, []any{"c", 9}, []any{"c", 3})
+		db := flowDataBand("D", "[A.V]", ds)
+		db.SetFilter(filter)
+		gh := flowGroup("G", "[A.G]", nil, db)
+		ftr := band.NewGroupFooterBand()
+		ftr.SetName("F")
+		ftr.SetHeight(10)
+		ftr.Objects().Add(flowText("FText", "/[A.G]"))
+		gh.SetGroupFooter(ftr)
+		return flowReport(gh, ds)
+	}
+	wantFlow(t, build("[A.V] > 4"), "G:a 5 /a G:c 9 /c")
+	wantFlow(t, build("[A.V] > 100"), "")
+}
+
+// An invalid filter must also be reported from a detail band inside a group.
+func TestFlow_FilterErrorInGroupedDetail(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1})
+	detailDS := flowDS(t, "B", "V", []any{1})
+	db := flowDataBand("D", "[A.V]", ds)
+	detail := flowDataBand("Detail", "[B.V]", detailDS)
+	detail.SetFilter("[Missing]")
+	db.Objects().Add(detail)
+	r := flowReport(flowGroup("G", "[A.V]", nil, db), ds, detailDS)
+	if err := engine.New(r).Run(engine.DefaultRunOptions()); err == nil {
+		t.Error("no error for an invalid filter in a grouped detail band")
+	}
+}

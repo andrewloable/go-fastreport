@@ -498,6 +498,7 @@ func cloneCell(src *TableCell) *TableCell {
 	dst.SetFill(src.Fill())
 	dst.SetFont(src.Font())
 	dst.SetFormat(src.Format())
+	dst.SetFormats(src.Formats())
 	dst.SetPadding(src.Padding())
 	dst.SetTextColor(src.TextColor())
 	// Clone embedded objects (e.g. PictureObjects).

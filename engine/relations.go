@@ -35,23 +35,19 @@ func (e *ReportEngine) applyRelationFilters(parent *band.DataBand, subBands []re
 	var restores []func()
 
 	for _, sb := range subBands {
-		childDB, ok := sb.(*band.DataBand)
-		if !ok {
+		var childDB *band.DataBand
+		switch v := sb.(type) {
+		case *band.DataBand:
+			childDB = v
+		case *band.GroupHeaderBand:
+			childDB = v.GroupDataBand()
+		}
+		if childDB == nil {
 			continue
 		}
 
 		// Resolve child data source.
-		childDS := childDB.DataSourceRef()
-		if childDS == nil {
-			// Try resolving by alias (same path as RunDataBandFull).
-			if alias := childDB.DataSourceAlias(); alias != "" {
-				if resolved := dict.FindDataSourceByAlias(alias); resolved != nil {
-					if bds, ok2 := resolved.(band.DataSource); ok2 {
-						childDS = bds
-					}
-				}
-			}
-		}
+		childDS := e.resolveDataSource(childDB)
 		if childDS == nil {
 			continue
 		}

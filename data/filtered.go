@@ -17,8 +17,9 @@ type filterKey struct {
 type FilteredDataSource struct {
 	inner  DataSource
 	keys   []filterKey
-	rows   []int // indices into inner's rows that pass the filter
-	cursor int   // position in rows slice
+	match  func() (bool, error) // optional extra test of inner's current row
+	rows   []int                // indices into inner's rows that pass the filter
+	cursor int                  // position in rows slice
 }
 
 // NewFilteredDataSource creates a FilteredDataSource wrapping inner.
@@ -44,6 +45,17 @@ func NewFilteredDataSource(inner DataSource, childColumns, parentValues []string
 	return f, nil
 }
 
+// NewFilteredDataSourceFunc creates a FilteredDataSource with the rows of inner
+// for which match returns true. match is called with inner positioned on the
+// row to test; an error from it is returned.
+func NewFilteredDataSourceFunc(inner DataSource, match func() (bool, error)) (*FilteredDataSource, error) {
+	f := &FilteredDataSource{inner: inner, match: match, cursor: -1}
+	if err := f.rebuildIndex(); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
 // rebuildIndex scans all rows of inner and records indices of matching rows.
 func (f *FilteredDataSource) rebuildIndex() error {
 	f.rows = f.rows[:0]
@@ -55,8 +67,13 @@ func (f *FilteredDataSource) rebuildIndex() error {
 	}
 
 	for !f.inner.EOF() {
-		if f.rowMatches() {
-			f.rows = append(f.rows, f.inner.CurrentRowNo())
+		rowNo := f.inner.CurrentRowNo()
+		ok, err := f.rowMatches()
+		if err != nil {
+			return err
+		}
+		if ok {
+			f.rows = append(f.rows, rowNo)
 		}
 		if err := f.inner.Next(); err != nil {
 			break
@@ -66,18 +83,21 @@ func (f *FilteredDataSource) rebuildIndex() error {
 }
 
 // rowMatches returns true when the current inner row satisfies all key filters.
-func (f *FilteredDataSource) rowMatches() bool {
+func (f *FilteredDataSource) rowMatches() (bool, error) {
 	for _, k := range f.keys {
 		val, err := f.inner.GetValue(k.column)
 		if err != nil {
-			return false
+			return false, nil
 		}
 		// Compare as strings for simplicity (covers int/float cases too).
 		if fmt.Sprint(val) != fmt.Sprint(k.value) {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	if f.match != nil {
+		return f.match()
+	}
+	return true, nil
 }
 
 // seekInner positions inner at the row index stored in f.rows[f.cursor].
@@ -86,8 +106,10 @@ func (f *FilteredDataSource) seekInner() error {
 		return nil
 	}
 	target := f.rows[f.cursor]
-	if err := f.inner.First(); err != nil {
-		return err
+	if cur := f.inner.CurrentRowNo(); cur < 0 || cur > target {
+		if err := f.inner.First(); err != nil {
+			return err
+		}
 	}
 	for f.inner.CurrentRowNo() < target {
 		if err := f.inner.Next(); err != nil {
@@ -132,6 +154,15 @@ func (f *FilteredDataSource) Next() error {
 		return ErrEOF
 	}
 	return f.seekInner()
+}
+
+// Prior moves the cursor one matching row backwards.
+func (f *FilteredDataSource) Prior() { f.SetCurrentRowNo(f.cursor - 1) }
+
+// SetCurrentRowNo positions the cursor on the given matching row (0-based).
+func (f *FilteredDataSource) SetCurrentRowNo(n int) {
+	f.cursor = n
+	_ = f.seekInner()
 }
 
 // EOF returns true when all matching rows have been consumed.

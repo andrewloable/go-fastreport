@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/band"
@@ -8,75 +9,161 @@ import (
 	"github.com/andrewloable/go-fastreport/expr"
 )
 
-// evalBandFilter evaluates the filter expression on the current row of a
-// DataBand's data source. Returns true when the row passes (should be
-// rendered), or true when no filter is set or the expression fails to compile.
+// applyBandFilter evaluates the Filter of db for every row and, until the
+// returned function is called, replaces the band's data source with a view of
+// the matching rows. Mirrors C# DataSourceBase.InitShared, which filters the
+// rows before the band or its groups see them (DataSourceBase.cs:585-600).
+func (e *ReportEngine) applyBandFilter(db *band.DataBand) (restore func(), err error) {
+	orig := db.DataSourceRef()
+	if orig == nil || strings.TrimSpace(db.Filter()) == "" {
+		return func() {}, nil
+	}
+	full, ok := orig.(data.DataSource)
+	if !ok {
+		full = &bandDataSource{DataSource: orig}
+	}
+	view, err := data.NewFilteredDataSourceFunc(full, func() (bool, error) { return e.evalBandFilter(db) })
+	if err != nil {
+		return func() {}, fmt.Errorf("filter of band %q: %w", db.Name(), err)
+	}
+	db.SetDataSource(view)
+	return func() { db.SetDataSource(orig) }, nil
+}
+
+// bandDataSource completes a minimal band.DataSource to a data.DataSource.
+type bandDataSource struct {
+	band.DataSource
+	row int
+}
+
+func (d *bandDataSource) Name() string      { return "" }
+func (d *bandDataSource) Alias() string     { return "" }
+func (d *bandDataSource) Init() error       { return nil }
+func (d *bandDataSource) Close() error      { return nil }
+func (d *bandDataSource) CurrentRowNo() int { return d.row }
+func (d *bandDataSource) First() error      { d.row = 0; return d.DataSource.First() }
+func (d *bandDataSource) Next() error       { d.row++; return d.DataSource.Next() }
+
+// evalBandFilter evaluates the filter expression of db on the current row of
+// its data source. It returns true when the row passes, when no filter is set,
+// or when the result is not a bool (C#: only `match is bool && !match` drops a
+// row). An expression that cannot be evaluated is an error, as in C#.
 //
-// Filter expressions may reference columns using [BracketedName] syntax or
-// bare identifiers. Bracketed names may be qualified with a datasource alias
-// (e.g. [Order Details.OrderID]); the column part after the last dot is used
-// for GetValue.  All column values are injected into the environment under
-// their sanitized (dots/spaces → underscores) key so they match the
-// translated expression.
-func (e *ReportEngine) evalBandFilter(db *band.DataBand) bool {
-	filterExpr := db.Filter()
+// The expression is evaluated with Report.Calc, so it may use parameters,
+// totals, system variables and related columns as well as the band's columns.
+func (e *ReportEngine) evalBandFilter(db *band.DataBand) (bool, error) {
+	filterExpr := strings.TrimSpace(db.Filter())
 	if filterExpr == "" {
-		return true
+		return true, nil
+	}
+	ds := db.DataSourceRef()
+
+	var val any
+	var err error
+	switch {
+	case e.report == nil && ds == nil:
+		return true, nil
+	case e.report == nil:
+		val, err = evalColumnFilter(filterExpr, ds)
+	default:
+		val, err = e.calcFilter(filterExpr, ds)
+	}
+	if err != nil {
+		return false, err
+	}
+	b, ok := val.(bool)
+	return b || !ok, nil
+}
+
+// calcFilter evaluates filterExpr with Report.Calc on the current row of ds.
+func (e *ReportEngine) calcFilter(filterExpr string, ds band.DataSource) (any, error) {
+	if ds == nil {
+		return e.report.Calc(filterExpr)
 	}
 
-	ds := db.DataSourceRef()
-	if ds == nil {
-		// When the report context is available, delegate to Report.Calc which
-		// can resolve expressions against the current calc context.
-		if e.report != nil {
-			val, err := e.report.Calc(filterExpr)
-			if err != nil {
-				return true
-			}
-			if b, ok := val.(bool); ok {
-				return b
+	prefix, colTypes := ".", map[string]string(nil)
+	if full, ok := ds.(data.DataSource); ok {
+		saved := e.report.CalcContext()
+		e.report.SetCalcContext(full)
+		defer e.report.SetCalcContext(saved)
+		prefix = full.Alias() + "."
+		if cds, ok := ds.(interface{ Columns() []data.Column }); ok && len(cds.Columns()) > 0 {
+			colTypes = make(map[string]string)
+			for _, c := range cds.Columns() {
+				colTypes[c.Name] = c.DataType
 			}
 		}
-		return true
 	}
 
-	// Build environment from current row.  Bracketed names like
-	// [Order Details.OrderID] are stored under the sanitised key
-	// "Order_Details_OrderID" so the translated expression can find them.
-	// String values are coerced to int/float when they look numeric so that
-	// filter expressions like [OrderID] == 10278 evaluate correctly even when
-	// the datasource stores all values as strings (e.g. XML datasource).
+	texts := make(map[string]string) // text columns; Calc turns "12" into 12
+	hasNull := false
+	for _, name := range extractBracketedNames(filterExpr) {
+		key := sanitizeFilterIdent(name)
+		defer e.report.SetExtraCalcVar(key, nil)
+		col := strings.TrimPrefix(name, prefix)
+		typ, known := colTypes[col]
+		switch {
+		case known:
+			v, _ := ds.GetValue(col)
+			if s, ok := v.(string); ok {
+				texts[key] = s
+			}
+			if v == nil && e.report.ConvertNulls {
+				e.report.SetExtraCalcVar(key, nullDefault(typ))
+			}
+			hasNull = hasNull || v == nil || v == ""
+		case colTypes == nil:
+			// Calc cannot see the columns of this source, so supply them here.
+			v, _ := ds.GetValue(col[strings.LastIndex(col, ".")+1:])
+			e.report.SetExtraCalcVar(key, coerceValue(v))
+			hasNull = hasNull || v == nil
+		case col != name:
+			// A column of a related source.
+			v, err := e.report.Calc("[" + name + "]")
+			hasNull = hasNull || (err == nil && v == nil)
+		}
+	}
+
+	val, err := e.report.Calc(filterExpr)
+	if err != nil && len(texts) > 0 {
+		// [Code] == "AB" fails on a row where Code is "12": compare as text.
+		for key, s := range texts {
+			e.report.SetExtraCalcVar(key, s)
+		}
+		if v, err2 := e.report.Calc(filterExpr); err2 == nil {
+			return v, nil
+		}
+	}
+	if err != nil && hasNull {
+		return false, nil // null does not compare with the other operand
+	}
+	return val, err
+}
+
+// nullDefault returns the value C# substitutes for a null of the given column
+// type when Report.ConvertNulls is set, or nil when the type is not known.
+func nullDefault(dataType string) any {
+	switch strings.ToLower(strings.TrimPrefix(dataType, "System.")) {
+	case "int", "int16", "int32", "int64", "uint16", "uint32", "uint64", "byte",
+		"decimal", "double", "single", "float", "float32", "float64":
+		return 0
+	case "bool", "boolean":
+		return false
+	case "string":
+		return ""
+	}
+	return nil
+}
+
+// evalColumnFilter evaluates filterExpr when there is no report: every
+// [Name] is a column of ds.
+func evalColumnFilter(filterExpr string, ds band.DataSource) (any, error) {
 	env := make(expr.Env)
 	for _, qualName := range extractBracketedNames(filterExpr) {
-		// Extract bare column name (part after last dot, or the whole name).
-		colName := qualName
-		if idx := strings.LastIndex(qualName, "."); idx >= 0 {
-			colName = qualName[idx+1:]
-		}
-		val, _ := ds.GetValue(colName)
-		val = coerceValue(val)
-		safeKey := sanitizeFilterIdent(qualName)
-		env[safeKey] = val
-		// Also expose bare column name for simple [ColName] expressions.
-		if colName != qualName {
-			env[sanitizeFilterIdent(colName)] = val
-		}
+		val, _ := ds.GetValue(qualName[strings.LastIndex(qualName, ".")+1:])
+		env[sanitizeFilterIdent(qualName)] = coerceValue(val)
 	}
-
-	ev := expr.NewEvaluator(env)
-
-	// Replace [Name] tokens with their sanitised identifier equivalents.
-	evalExpr := sanitizeFilterExpr(filterExpr)
-
-	result, err := ev.Eval(evalExpr)
-	if err != nil {
-		// On eval error pass the row through — don't silently drop data.
-		return true
-	}
-	if b, ok := result.(bool); ok {
-		return b
-	}
-	return true
+	return expr.NewEvaluator(env).Eval(sanitizeFilterExpr(filterExpr))
 }
 
 // extractBracketedNames returns all identifiers found inside [brackets] in s.
@@ -127,6 +214,8 @@ func convertBracketExpr(s string) string {
 func sanitizeFilterIdent(s string) string {
 	s = strings.ReplaceAll(s, ".", "_")
 	s = strings.ReplaceAll(s, " ", "_")
+	s = strings.ReplaceAll(s, "-", "_")
+	s = strings.ReplaceAll(s, "#", "_")
 	return s
 }
 

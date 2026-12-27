@@ -414,7 +414,6 @@ func (e *ReportEngine) startNewPageForCurrent() {
 	if e.currentPage.Columns.Count > 1 {
 		if e.endColumn(e.currentPage) {
 			// Successfully advanced to the next column on the same page.
-			e.startColumn(e.currentPage)
 			e.FinishKeepTogether()
 			return
 		}
@@ -534,8 +533,16 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 
 	// Check free space (skipped when rendering into a parent band via PrintOnParent).
 	// Use effectiveFreeSpace to reserve footer area, matching C# behaviour.
+	// A band that can break fills the rest of this page first; it is split below,
+	// once its objects are known.
+	// C# ref: ReportEngine.Bands.cs AddToPreparedPages line 387.
+	breakHere := false
 	if e.outputBand == nil && b.FlagCheckFreeSpace && e.effectiveFreeSpace() < height {
-		e.startNewPageForCurrent()
+		breakHere = e.effectiveFreeSpace() > 0 && (b.CanBreak() || b.FlagMustBreak ||
+			(b.AbsRowNo() == 1 && height > e.pageHeight-e.PageFooterHeight()))
+		if !breakHere {
+			e.startNewPageForCurrent()
+		}
 	}
 
 	// FillUnusedSpace: if the child band has FillUnusedSpace, repeatedly show
@@ -710,7 +717,9 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 				}
 				e.pendingHSplit = nil
 			} else if pb.Height > e.FreeSpace() && e.FreeSpace() > 0 && e.pageHeight > 0 {
-				e.splitPreparedBandAcrossPages(pb)
+				e.splitPreparedBandAcrossPages(pb, breakHere)
+				// curY has been advanced slice by slice.
+				height = 0
 			} else {
 				_ = e.preparedPages.AddBand(pb)
 				// When table/matrix objects grew the band beyond its declared height

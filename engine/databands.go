@@ -72,16 +72,9 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			continue
 		}
 
-		db.SetRowNo(db.RowNo() + 1)
-		db.SetAbsRowNo(e.absRowNo)
-		e.absRowNo++
+		e.nextRow(db, db.RowNo()+1)
 		db.SetIsFirstRow(isFirstRow)
 		db.SetIsLastRow(isLastRow)
-		// Sync Row# / AbsRow# system variables so [Row#] expressions evaluate
-		// correctly. Mirrors RunDataBandFull which calls e.syncRowVariables()
-		// after every row increment (databands.go RunDataBandFull lines 348-349).
-		e.rowNo = db.RowNo()
-		e.syncRowVariables()
 
 		// Accumulate aggregate totals for this row, filtering by the current
 		// data band name so only totals whose Evaluator matches accumulate.
@@ -161,6 +154,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			if db.KeepDetail() {
 				e.EndKeep()
 			}
+			e.fail(err)
 			return
 		}
 		restore()
@@ -203,22 +197,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 	}
 
 	// CompleteToNRows: fill missing child rows (C# child.CompleteToNRows > rowCount).
-	if child := db.Child(); child != nil && child.CompleteToNRows > rows {
-		// Clear the calc context so completion rows don't inherit the last data row's values.
-		if e.report != nil {
-			e.report.SetCalcContext(nil)
-		}
-		for i := 0; i < child.CompleteToNRows-rows; i++ {
-			completionRowNo := rows + i + 1
-			child.SetRowNo(completionRowNo)
-			child.SetAbsRowNo(completionRowNo)
-			// Keep the engine row counter and system variables in sync so that
-			// [Row#] expressions inside the completion rows resolve correctly.
-			e.rowNo = completionRowNo
-			e.syncRowVariables()
-			e.ShowFullBand(&child.BandBase)
-		}
-	}
+	e.completeToNRows(db, rows)
 
 	// Print child if databand is empty.
 	if child := db.Child(); child != nil && child.PrintIfDatabandEmpty && db.IsDatasourceEmpty() {
@@ -242,6 +221,22 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			e.EndKeep()
 		}
 	}
+}
+
+// nextRow starts a data row of db: rowNo is its number in the current block,
+// the absolute number continues from the band's previous row. Both are
+// published as Row# and AbsRow#. Mirrors C# dataBand.AbsRowNo++ together with
+// ReportEngine.AbsRowNo, which returns the number of the current band.
+func (e *ReportEngine) nextRow(db *band.DataBand, rowNo int) {
+	if e.absRows == nil {
+		e.absRows = make(map[*band.DataBand]int)
+	}
+	e.absRows[db]++
+	db.SetRowNo(rowNo)
+	db.SetAbsRowNo(e.absRows[db])
+	e.rowNo = rowNo
+	e.absRowNo = e.absRows[db]
+	e.syncRowVariables()
 }
 
 // RunDataBandFull runs a DataBand with a data source.
@@ -269,19 +264,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	}
 
 	// Resolve data source from Dictionary by alias if not already bound directly.
-	ds := db.DataSourceRef()
-	if ds == nil {
-		if alias := db.DataSourceAlias(); alias != "" {
-			if dict := e.report.Dictionary(); dict != nil {
-				if resolved := dict.FindDataSourceByAlias(alias); resolved != nil {
-					if bandDS, ok := resolved.(band.DataSource); ok {
-						db.SetDataSource(bandDS)
-						ds = bandDS
-					}
-				}
-			}
-		}
-	}
+	ds := e.resolveDataSource(db)
 	if ds == nil {
 		// No explicit DataSource. Mirror C# behaviour: the engine creates a
 		// VirtualDataSource with RowCount=1 and iterates once. If the band's
@@ -323,15 +306,21 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		if err != data.ErrEOF {
 			return err
 		}
-		// Empty data source.
-		if db.PrintIfDSEmpty() {
-			db.SetRowNo(1)
-			db.SetIsFirstRow(true)
-			db.SetIsLastRow(true)
-			e.ShowFullBand(&db.BandBase)
-		} else if child := db.Child(); child != nil && child.PrintIfDatabandEmpty {
-			e.ShowFullBand(&child.BandBase)
-		}
+		e.showEmptyDataBand(db)
+		return nil
+	}
+
+	restoreFilter, err := e.applyBandFilter(db)
+	if err != nil {
+		return err
+	}
+	defer restoreFilter()
+	ds = db.DataSourceRef()
+	if err := ds.First(); err != nil && err != data.ErrEOF {
+		return err
+	}
+	if ds.RowCount() == 0 && db.Filter() != "" {
+		e.showEmptyDataBand(db)
 		return nil
 	}
 
@@ -370,24 +359,21 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 
 	rowNo := 0
 	for rowNo < rowCount && !ds.EOF() {
-		// Evaluate filter expression; skip row when it evaluates to false.
-		if !e.evalBandFilter(db) {
-			if err := ds.Next(); err != nil {
+		isLastRow := rowNo == rowCount-1
+
+		// Skip rows without details (C# RunDataBand, ReportEngine.DataBands.cs:93).
+		if e.isDetailEmpty(db) {
+			rowNo++
+			if err := ds.Next(); err != nil || e.aborted {
 				break
 			}
 			continue
 		}
 
-		isLastRow := rowNo == rowCount-1
-
-		db.SetRowNo(db.RowNo() + 1)
-		db.SetAbsRowNo(e.absRowNo)
-		e.absRowNo++
+		e.nextRow(db, db.RowNo()+1)
 		db.SetIsFirstRow(isFirstRow)
 		db.SetIsLastRow(isLastRow)
 		rowNo++
-		e.rowNo = db.RowNo()
-		e.syncRowVariables()
 
 		// Inject the current data source row into the report's Calc evaluator.
 		if e.report != nil {
@@ -495,22 +481,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	e.flushColumnRow(cs)
 
 	// CompleteToNRows: fill missing child rows (C# child.CompleteToNRows > rowCount).
-	if child := db.Child(); child != nil && child.CompleteToNRows > rowCount {
-		// Clear the calc context so completion rows don't inherit the last data row's values.
-		if e.report != nil {
-			e.report.SetCalcContext(nil)
-		}
-		for i := 0; i < child.CompleteToNRows-rowCount; i++ {
-			completionRowNo := rowCount + i + 1
-			child.SetRowNo(completionRowNo)
-			child.SetAbsRowNo(completionRowNo)
-			// Keep the engine row counter and system variables in sync so that
-			// [Row#] expressions inside the completion rows resolve correctly.
-			e.rowNo = completionRowNo
-			e.syncRowVariables()
-			e.ShowFullBand(&child.BandBase)
-		}
-	}
+	e.completeToNRows(db, rowCount)
 
 	// Print child if databand is empty.
 	if child := db.Child(); child != nil && child.PrintIfDatabandEmpty && db.IsDatasourceEmpty() {
@@ -533,13 +504,11 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		if keepLastRow {
 			e.EndKeep()
 		}
-	} else {
-		if db.PrintIfDSEmpty() {
-			db.SetRowNo(1)
-			db.SetIsFirstRow(true)
-			db.SetIsLastRow(true)
-			e.ShowFullBand(&db.BandBase)
-		}
+	} else if db.PrintIfDSEmpty() && db.IsDatasourceEmpty() {
+		db.SetRowNo(1)
+		db.SetIsFirstRow(true)
+		db.SetIsLastRow(true)
+		e.ShowFullBand(&db.BandBase)
 	}
 
 	// FillUnusedSpace: repeat the child band to fill remaining page space.
@@ -556,6 +525,45 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	}
 
 	return nil
+}
+
+// showEmptyDataBand handles a DataBand whose data source has no (matching) rows.
+func (e *ReportEngine) showEmptyDataBand(db *band.DataBand) {
+	if db.PrintIfDSEmpty() {
+		db.SetRowNo(1)
+		db.SetIsFirstRow(true)
+		db.SetIsLastRow(true)
+		e.ShowFullBand(&db.BandBase)
+		e.completeToNRows(db, 1)
+		return
+	}
+	e.completeToNRows(db, 0)
+	if child := db.Child(); child != nil && child.PrintIfDatabandEmpty {
+		e.ShowFullBand(&child.BandBase)
+	}
+}
+
+// completeToNRows prints the child band until rowCount rows are filled up to
+// Child.CompleteToNRows.
+func (e *ReportEngine) completeToNRows(db *band.DataBand, rowCount int) {
+	child := db.Child()
+	if child == nil || child.CompleteToNRows <= rowCount {
+		return
+	}
+	// Clear the calc context so completion rows don't inherit the last data row's values.
+	if e.report != nil {
+		e.report.SetCalcContext(nil)
+	}
+	for i := 0; i < child.CompleteToNRows-rowCount; i++ {
+		completionRowNo := rowCount + i + 1
+		child.SetRowNo(completionRowNo)
+		child.SetAbsRowNo(completionRowNo)
+		// Keep the engine row counter and system variables in sync so that
+		// [Row#] expressions inside the completion rows resolve correctly.
+		e.rowNo = completionRowNo
+		e.syncRowVariables()
+		e.ShowFullBand(&child.BandBase)
+	}
 }
 
 // showDataBandHeader mirrors C# ShowDataHeader.
@@ -697,11 +705,16 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	for i := 0; !ds.EOF(); i++ {
 		idVal, _ := fullDS.GetValue(idCol)
 		parentVal, _ := fullDS.GetValue(parentCol)
-		rows = append(rows, rowSnapshot{
-			idx:      i,
-			id:       fmt.Sprintf("%v", idVal),
-			parentID: fmt.Sprintf("%v", parentVal),
-		})
+		row := rowSnapshot{idx: i}
+		if idVal != nil {
+			row.id = fmt.Sprint(idVal)
+		}
+		// A row that is its own parent is a root (C# MakeHierarchy,
+		// ReportEngine.DataBands.cs: "avoid wrong behavior if wrong data specified").
+		if parentVal != nil && fmt.Sprint(parentVal) != row.id {
+			row.parentID = fmt.Sprint(parentVal)
+		}
+		rows = append(rows, row)
 		if err := ds.Next(); err != nil {
 			break
 		}
@@ -720,7 +733,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	}
 	var roots []int
 	for i, row := range rows {
-		if row.parentID == "" || row.parentID == "0" || !idSet[row.parentID] {
+		if row.parentID == "" || !idSet[row.parentID] {
 			roots = append(roots, i)
 		}
 	}
@@ -733,6 +746,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 	prevLevel := e.hierarchyLevel
 	prevRowNo := e.hierarchyRowNo
 
+	visited := make([]bool, len(rows)) // repeated ids can form a cycle
 	var renderRows func(indices []int, level int, prefix string) error
 	renderRows = func(indices []int, level int, prefix string) error {
 		// Set hierarchy indent for this level: each level indents by db.Indent() pixels.
@@ -744,6 +758,10 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 		defer func() { e.hierarchyIndent = saveIndent }()
 
 		for nth, idx := range indices {
+			if visited[idx] {
+				continue
+			}
+			visited[idx] = true
 			row := rows[idx]
 
 			if err := ds.First(); err != nil {
@@ -762,9 +780,8 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 			}
 			e.hierarchyRowNo = rowLabel
 
-			db.SetRowNo(row.idx + 1)
-			db.SetAbsRowNo(e.absRowNo)
-			e.absRowNo++
+			// C# ShowHierarchy: RowNo counts the rows of one level.
+			e.nextRow(db, nth+1)
 
 			if e.report != nil {
 				e.report.SetCalcContext(fullDS)
@@ -780,7 +797,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 
 			e.ShowFullBand(&db.BandBase)
 
-			if kidIndices, ok := children[row.id]; ok {
+			if kidIndices, ok := children[row.id]; ok && row.id != "" {
 				if err := renderRows(kidIndices, level+1, rowLabel); err != nil {
 					return err
 				}
@@ -822,17 +839,14 @@ func (e *ReportEngine) runDataBandNoDS(db *band.DataBand) error {
 
 	// Evaluate the filter against the current calc context.  On failure (false
 	// result) the virtual row is suppressed — match C# VirtualDS filter logic.
-	if filterExpr := db.Filter(); filterExpr != "" && e.report != nil {
-		val, err := e.report.Calc(filterExpr)
-		if err == nil {
-			if b, ok := val.(bool); ok && !b {
-				// Filter failed — skip the band entirely (0 virtual rows).
-				if e.report != nil {
-					e.report.SetCalcContext(nil)
-				}
-				return nil
-			}
+	// An expression that cannot be evaluated keeps the row here: the band has no
+	// data source bound, so its columns are unknown.
+	if pass, err := e.evalBandFilter(db); err == nil && !pass {
+		// Filter failed — skip the band entirely (0 virtual rows).
+		if e.report != nil {
+			e.report.SetCalcContext(nil)
 		}
+		return nil
 	}
 
 	// Render the band body once (VirtualDS row 1).
@@ -922,40 +936,73 @@ func isSubBand(obj report.Base) bool {
 	return false
 }
 
-// isDetailEmpty checks if all child DataBands of db are empty for the current
-// parent row. Returns true (skip this row) only when PrintIfDetailEmpty is false
-// and every child DataBand's filtered data source has no rows.
-// Mirrors C# DataBand.IsDetailEmpty() (DataBand.cs:575-585).
+// isDetailEmpty returns true when the current row of db must be skipped: it has
+// detail bands, all of them are empty and PrintIfDetailEmpty is false.
+// Mirrors C# DataBand.IsDetailEmpty (DataBand.cs:575-586).
 func (e *ReportEngine) isDetailEmpty(db *band.DataBand) bool {
-	if db.PrintIfDetailEmpty() {
+	subBands := dataBandSubBands(db)
+	if db.PrintIfDetailEmpty() || len(subBands) == 0 {
 		return false
 	}
-	subBands := dataBandSubBands(db)
-	// Only examine direct child DataBands (GroupHeaderBands wrap their own DS).
-	var childDBs []*band.DataBand
-	for _, sb := range subBands {
-		if cdb, ok := sb.(*band.DataBand); ok {
-			childDBs = append(childDBs, cdb)
-		}
-	}
-	if len(childDBs) == 0 {
-		return false // no child DataBands → cannot be detail-empty
-	}
 
-	// Apply relation filters so child DSes are filtered to the current parent row.
+	// Relate the details to the current row.
 	restore := e.applyRelationFilters(db, subBands)
 	defer restore()
 
-	for _, cdb := range childDBs {
-		cds := cdb.DataSourceRef()
-		if cds == nil {
-			continue
+	for _, sb := range subBands {
+		detail, ok := sb.(*band.DataBand)
+		if gh, isGroup := sb.(*band.GroupHeaderBand); isGroup {
+			detail, ok = gh.GroupDataBand(), gh.GroupDataBand() != nil
 		}
-		// Check if filtered child DS has any rows.
-		_ = cds.First()
-		if !cds.EOF() {
-			return false // at least one child DataBand has rows → not empty
+		if ok && !e.isDataBandEmpty(detail) {
+			return false
 		}
 	}
-	return true // all child DataBands are empty
+	return true
+}
+
+// isDataBandEmpty returns true when db would print nothing.
+// Mirrors C# DataBand.IsEmpty (DataBand.cs:588-602).
+func (e *ReportEngine) isDataBandEmpty(db *band.DataBand) bool {
+	if e.resolveDataSource(db) == nil {
+		return e.isDetailEmpty(db) // prints one row, see runDataBandNoDS
+	}
+	restore, err := e.applyBandFilter(db)
+	if err != nil {
+		return false // running the band reports the error
+	}
+	defer restore()
+
+	ds := db.DataSourceRef()
+	if err := ds.First(); err != nil && err != data.ErrEOF {
+		return false // as above
+	} else if err != nil || ds.EOF() {
+		return !db.PrintIfDSEmpty()
+	}
+	for !ds.EOF() {
+		if !e.isDetailEmpty(db) {
+			return false
+		}
+		if ds.Next() != nil {
+			break
+		}
+	}
+	return true
+}
+
+// resolveDataSource returns the data source of db. When none is bound it looks
+// up DataSourceAlias in the report dictionary and binds the result.
+func (e *ReportEngine) resolveDataSource(db *band.DataBand) band.DataSource {
+	if ds := db.DataSourceRef(); ds != nil {
+		return ds
+	}
+	alias := db.DataSourceAlias()
+	if alias == "" || e.report == nil || e.report.Dictionary() == nil {
+		return nil
+	}
+	if ds, ok := e.report.Dictionary().FindDataSourceByAlias(alias).(band.DataSource); ok {
+		db.SetDataSource(ds)
+		return ds
+	}
+	return nil
 }

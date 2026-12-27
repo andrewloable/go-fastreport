@@ -53,7 +53,7 @@ func (e *ReportEngine) OnStateChanged(sender any, state EngineState) {
 	// Snapshot the current list so handlers added during execution
 	// are not triggered in the same pass.
 	current := e.deferredObjects
-	e.deferredObjects = e.deferredObjects[:0]
+	e.deferredObjects = nil
 	for _, item := range current {
 		senderOK := item.senderPred == nil || item.senderPred(sender)
 		if item.state == state && senderOK {

@@ -52,9 +52,9 @@ func TestNewBandBase_Defaults(t *testing.T) {
 	if b.Objects() == nil {
 		t.Error("Objects should not be nil")
 	}
-	// Inherits BreakableComponent defaults.
-	if !b.CanBreak() {
-		t.Error("CanBreak should default to true (from BreakableComponent)")
+	// Unlike BreakableComponent (C# BandBase constructor, BandBase.cs line 987).
+	if b.CanBreak() {
+		t.Error("CanBreak should default to false for bands")
 	}
 }
 

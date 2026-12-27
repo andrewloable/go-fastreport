@@ -16,7 +16,7 @@ import (
 //   - Date              — run-start date and time as time.Time (C# DateVariable)
 //   - Time              — run-start time as formatted string
 //   - Row / Row#        — data row within the current band (1-based)
-//   - AbsRow / AbsRow#  — absolute row across all bands (1-based)
+//   - AbsRow / AbsRow#  — absolute row of the current data band (1-based)
 //   - HierarchyLevel    — nesting depth in hierarchical reports
 //   - HierarchyRow#     — dot-separated hierarchy row identifier
 func (e *ReportEngine) syncSystemVariables() {

@@ -287,8 +287,9 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 			}
 
 			e.ShowFullBand(&db.BandBase)
-			db.SetRowNo(db.RowNo() + 1)
-			db.SetAbsRowNo(db.AbsRowNo() + 1)
+			if i < rowCount-1 {
+				e.nextRow(db, db.RowNo()+1)
+			}
 		}
 	} else {
 		// Enough space: render all rows in proper column order (C# lines 393-453).
@@ -313,8 +314,9 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 				maxY = e.curY
 			}
 
-			db.SetRowNo(db.RowNo() + 1)
-			db.SetAbsRowNo(db.AbsRowNo() + 1)
+			if i < rowCount-1 {
+				e.nextRow(db, db.RowNo()+1)
+			}
 			rowNo++
 
 			// When we've filled rowsPerColumn rows, advance to the next column.

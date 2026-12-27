@@ -5,6 +5,7 @@ import (
 
 	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/engine"
+	"github.com/andrewloable/go-fastreport/object"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/reportpkg"
 )
@@ -156,6 +157,11 @@ func TestBreakBand_CanBreakSplitsBand(t *testing.T) {
 	b.SetHeight(200) // larger than remaining 50px
 	b.SetVisible(true)
 	b.SetCanBreak(true)
+	// C# only breaks a band when at least one object fits above the line.
+	txt := object.NewTextObject()
+	txt.SetHeight(20)
+	txt.SetText("above")
+	b.Objects().Add(txt)
 
 	pp := e.PreparedPages()
 	pg0Count := len(pp.GetPage(0).Bands)

@@ -319,11 +319,6 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 		// absolute coordinates (band.Top + obj.Top) and ascending z-index.
 		bandTop := b.Top
 		for _, obj := range b.Objects {
-			// Skip non-exportable objects. Mirrors C# HTMLExportLayers.cs line 967:
-			// "if (c is ReportComponentBase obj && obj.Exportable)".
-			if obj.NotExportable {
-				continue
-			}
 			layered := obj
 			layered.Top += bandTop
 			e.renderObjectLayered(layered, scale)
@@ -333,10 +328,6 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 
 	// Flat rendering: render each object with page-absolute top coordinate (no band wrappers).
 	for _, obj := range b.Objects {
-		// Skip non-exportable objects (same check as layers mode above).
-		if obj.NotExportable {
-			continue
-		}
 		flat := obj
 		flat.Top += b.Top
 		e.renderObject(flat, scale)

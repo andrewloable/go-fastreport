@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -312,7 +313,7 @@ func (e *ExportBase) Export(pages *preview.PreparedPages, w io.Writer, exp Expor
 			if b.NotExportable {
 				continue
 			}
-			if err := exp.ExportBand(b); err != nil {
+			if err := exp.ExportBand(exportableBand(b)); err != nil {
 				return fmt.Errorf("export: page %d band %q: %w", idx+1, b.Name, err)
 			}
 		}
@@ -326,6 +327,19 @@ func (e *ExportBase) Export(pages *preview.PreparedPages, w io.Writer, exp Expor
 	}
 	e.DeleteTempFiles()
 	return nil
+}
+
+// exportableBand returns b without its non-exportable objects. b itself is never
+// changed: when there is something to leave out, the result is a shallow copy.
+// Mirrors C# HTMLExportLayers.cs line 967 ("obj.Exportable"), for every exporter.
+func exportableBand(b *preview.PreparedBand) *preview.PreparedBand {
+	hidden := func(o preview.PreparedObject) bool { return o.NotExportable }
+	if !slices.ContainsFunc(b.Objects, hidden) {
+		return b
+	}
+	c := *b
+	c.Objects = slices.DeleteFunc(slices.Clone(b.Objects), hidden)
+	return &c
 }
 
 // Pages returns the resolved zero-based page indices (populated after Export).

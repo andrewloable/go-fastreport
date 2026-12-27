@@ -1236,6 +1236,8 @@ func asBool(v interface{}) bool {
 		return t != 0
 	case int:
 		return t != 0
+	case int64:
+		return t != 0
 	case string:
 		return t != ""
 	}

@@ -439,6 +439,9 @@ func aggregateAdd(v1, v2 any) any {
 		if n, ok := v1.(int); ok {
 			return int64(n) + val
 		}
+		if f, ok := v1.(float64); ok {
+			return f + float64(val)
+		}
 		return val
 	case float64:
 		if v1 == nil {
@@ -448,6 +451,9 @@ func aggregateAdd(v1, v2 any) any {
 			return f + val
 		}
 		if n, ok := v1.(int); ok {
+			return float64(n) + val
+		}
+		if n, ok := v1.(int64); ok {
 			return float64(n) + val
 		}
 		return val

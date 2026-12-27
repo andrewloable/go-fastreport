@@ -1,9 +1,13 @@
 package data
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/utils"
@@ -230,7 +234,8 @@ type DataConnectionBase struct {
 	ConnectionStringExpression string
 	// LoginPrompt causes the engine to prompt for credentials at run time.
 	LoginPrompt bool
-	// CommandTimeout is the per-query timeout in seconds (default 30, per C# default).
+	// CommandTimeout is the per-query timeout in seconds, including the time to
+	// read the rows (default 30, per C# default). 0 means no limit.
 	CommandTimeout int
 
 	// OnDatabaseLogin is an optional callback invoked just before sql.Open.
@@ -576,6 +581,33 @@ func (c *DataConnectionBase) Close() error {
 // DB returns the open *sql.DB, or nil if not yet opened.
 func (c *DataConnectionBase) DB() *sql.DB { return c.db }
 
+// query runs a query on the open database, limited by CommandTimeout. The caller
+// must call cancel after closing the rows: it stops the query.
+func (c *DataConnectionBase) query(query string, args ...any) (rows *sql.Rows, cancel context.CancelFunc, err error) {
+	ctx, cancel := context.Background(), context.CancelFunc(func() {})
+	if c.CommandTimeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.CommandTimeout)*time.Second)
+	}
+	rows, err = c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return rows, cancel, nil
+}
+
+// binaryTypes are parts of the database type names of binary columns:
+// BLOB, LONGBLOB, VARBINARY, BYTEA, RAW, and the types that drivers return as raw bytes.
+var binaryTypes = []string{
+	"BLOB", "BINARY", "BYTEA", "IMAGE", "RAW", "BIT", "UNIQUEIDENTIFIER",
+	"ROWVERSION", "GEOMETRY", "GEOGRAPHY", "HIERARCHYID", "VECTOR",
+}
+
+func isBinaryType(name string) bool {
+	name = strings.ToUpper(name)
+	return slices.ContainsFunc(binaryTypes, func(t string) bool { return strings.Contains(name, t) })
+}
+
 // Tables returns the TableDataSources registered with this connection.
 func (c *DataConnectionBase) Tables() []*TableDataSource { return c.tables }
 
@@ -811,14 +843,15 @@ func (t *TableDataSource) InitSchema() error {
 	}
 	// Use LIMIT 0 to get column metadata without loading data.
 	schemaQuery := "SELECT * FROM (" + query + ") AS _schema LIMIT 0"
-	rows, err := t.connection.DB().Query(schemaQuery)
+	rows, cancel, err := t.connection.query(schemaQuery)
 	if err != nil {
 		// Fallback: try the original query.
-		rows, err = t.connection.DB().Query(query)
+		rows, cancel, err = t.connection.query(query)
 		if err != nil {
 			return nil // silently skip on error
 		}
 	}
+	defer cancel()
 	defer rows.Close()
 	colNames, err := rows.Columns()
 	if err != nil {
@@ -878,13 +911,19 @@ func (t *TableDataSource) Init() error {
 		args[i] = p.Value
 	}
 
-	rows, err := t.connection.DB().Query(query, args...)
+	rows, cancel, err := t.connection.query(query, args...)
 	if err != nil {
 		return fmt.Errorf("TableDataSource %q: %w", t.name, err)
 	}
+	defer cancel()
 	defer rows.Close()
 
 	colNames, err := rows.Columns()
+	if err != nil {
+		return fmt.Errorf("TableDataSource %q columns: %w", t.name, err)
+	}
+
+	colTypes, err := rows.ColumnTypes()
 	if err != nil {
 		return fmt.Errorf("TableDataSource %q columns: %w", t.name, err)
 	}
@@ -909,6 +948,10 @@ func (t *TableDataSource) Init() error {
 		row := make(map[string]any, len(colNames))
 		for i, col := range colNames {
 			row[col] = scanBuf[i]
+			// Some drivers (MySQL) return text and decimals as bytes.
+			if b, ok := scanBuf[i].([]byte); ok && utf8.Valid(b) && !isBinaryType(colTypes[i].DatabaseTypeName()) {
+				row[col] = string(b)
+			}
 		}
 		t.rows = append(t.rows, row)
 	}

@@ -119,7 +119,8 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	prog, ok := e.cache[key]
 	if !ok {
 		var err error
-		prog, err = exprlib.Compile(expression, exprlib.Env(merged), addTimeFunc, exprlib.Operator("+", "addTime"))
+		prog, err = exprlib.Compile(expression, exprlib.Env(merged),
+			addTimeFunc, exprlib.Operator("+", "addTime"), exprlib.Patch(intToFloatArgs{}))
 		if err != nil {
 			return nil, fmt.Errorf("expr compile %q: %w", expression, err)
 		}

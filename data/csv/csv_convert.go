@@ -11,6 +11,7 @@ package csv
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -95,7 +96,9 @@ func widenKind(current colKind, raw string) colKind {
 }
 
 // canParse returns true if raw can be parsed as the given kind.
+// Surrounding spaces are ignored, as in the C# TryParse methods.
 func canParse(raw string, k colKind) bool {
+	raw = strings.TrimSpace(raw)
 	switch k {
 	case kindInt:
 		_, err := strconv.ParseInt(raw, 10, 64)
@@ -118,21 +121,19 @@ func canParse(raw string, k colKind) bool {
 // convertValue parses raw into the Go type implied by dataType.
 // On parse failure it falls back to the raw string, preserving data integrity.
 func convertValue(raw, dataType string) any {
-	if raw == "" {
-		return raw
-	}
+	s := strings.TrimSpace(raw)
 	switch dataType {
 	case "int":
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return int(v)
 		}
 	case "float64":
-		if v, err := strconv.ParseFloat(raw, 64); err == nil {
+		if v, err := strconv.ParseFloat(s, 64); err == nil {
 			return v
 		}
 	case "time.Time":
 		for _, layout := range dateTimeLayouts {
-			if v, err := time.Parse(layout, raw); err == nil {
+			if v, err := time.Parse(layout, s); err == nil {
 				return v
 			}
 		}

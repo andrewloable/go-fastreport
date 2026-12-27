@@ -1,62 +1,12 @@
 package data
 
 // data_internal_coverage_test.go — internal tests for unexported functions.
-// Uses package data (not data_test) to access compare, toInt64, toFloat64, etc.
+// Uses package data (not data_test) to access compare, toFloat64, etc.
 
 import (
 	"testing"
 	"time"
 )
-
-// ── toInt64 ───────────────────────────────────────────────────────────────────
-
-func TestToInt64_Int(t *testing.T) {
-	v, err := toInt64(int(42))
-	if err != nil || v != 42 {
-		t.Errorf("toInt64(int=42) = %v, %v; want 42, nil", v, err)
-	}
-}
-
-func TestToInt64_Int32(t *testing.T) {
-	v, err := toInt64(int32(100))
-	if err != nil || v != 100 {
-		t.Errorf("toInt64(int32=100) = %v, %v", v, err)
-	}
-}
-
-func TestToInt64_Int64(t *testing.T) {
-	v, err := toInt64(int64(9999))
-	if err != nil || v != 9999 {
-		t.Errorf("toInt64(int64=9999) = %v, %v", v, err)
-	}
-}
-
-func TestToInt64_Float32(t *testing.T) {
-	v, err := toInt64(float32(3.7))
-	if err != nil {
-		t.Errorf("toInt64(float32=3.7) unexpected error: %v", err)
-	}
-	if v != 3 { // truncated
-		t.Errorf("toInt64(float32=3.7) = %d, want 3", v)
-	}
-}
-
-func TestToInt64_Float64(t *testing.T) {
-	v, err := toInt64(float64(5.9))
-	if err != nil {
-		t.Errorf("toInt64(float64=5.9) unexpected error: %v", err)
-	}
-	if v != 5 {
-		t.Errorf("toInt64(float64=5.9) = %d, want 5", v)
-	}
-}
-
-func TestToInt64_String_Error(t *testing.T) {
-	_, err := toInt64("hello")
-	if err == nil {
-		t.Error("toInt64(string) should return error")
-	}
-}
 
 // ── toFloat64 ─────────────────────────────────────────────────────────────────
 

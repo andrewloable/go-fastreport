@@ -268,3 +268,16 @@ func TestClose(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+// FRX files bind by Alias, so Init must not reset it to the name.
+func TestInit_KeepsAlias(t *testing.T) {
+	ds := csvdata.New("name")
+	ds.SetAlias("ali")
+	ds.SetCSV("id\n1\n")
+	if err := ds.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if ds.Name() != "name" || ds.Alias() != "ali" {
+		t.Errorf("Name, Alias = %q, %q, want name, ali", ds.Name(), ds.Alias())
+	}
+}

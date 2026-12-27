@@ -145,7 +145,7 @@ func TestInit_RootPath(t *testing.T) {
 	}
 	_ = ds.First()
 	v, _ := ds.GetValue("x")
-	if v.(float64) != 1 {
+	if v != int64(1) {
 		t.Errorf("x = %v, want 1", v)
 	}
 }
@@ -236,7 +236,7 @@ func TestInit_ScalarArray(t *testing.T) {
 	}
 	_ = ds.First()
 	v, _ := ds.GetValue("_value")
-	if v.(float64) != 1 {
+	if v != int64(1) {
 		t.Errorf("_value = %v, want 1", v)
 	}
 }
@@ -257,5 +257,18 @@ func TestColumns(t *testing.T) {
 	cols := ds.Columns()
 	if len(cols) != 3 {
 		t.Errorf("Columns len = %d, want 3", len(cols))
+	}
+}
+
+// FRX files bind by Alias, so Init must not reset it to the name.
+func TestInit_KeepsAlias(t *testing.T) {
+	ds := jsondata.New("name")
+	ds.SetAlias("ali")
+	ds.SetJSON(`[{"id":1}]`)
+	if err := ds.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if ds.Name() != "name" || ds.Alias() != "ali" {
+		t.Errorf("Name, Alias = %q, %q, want name, ali", ds.Name(), ds.Alias())
 	}
 }

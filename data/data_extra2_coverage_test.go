@@ -178,7 +178,7 @@ func TestFilter_Matches_UnknownOperation_ReturnsFalse(t *testing.T) {
 }
 
 // ── filter.go: compare — int64 with incompatible b ───────────────────────────
-// compare(a=int64, b=string) → toInt64("abc") fails → (0, false).
+// compare(a=int64, b=string) → not both numeric → (0, false).
 
 func TestFilter_Int64_IncompatibleB(t *testing.T) {
 	f := data.NewDataSourceFilter()

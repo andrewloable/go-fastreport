@@ -6,10 +6,11 @@ import (
 )
 
 // TimeFormat defines how time-of-day values are formatted and displayed.
-// The Format field uses Go time layout strings (e.g. "15:04:05").
+// The Format field uses Go time layout strings (e.g. "15:04:05") or .NET
+// patterns, standard ("t") or custom ("HH:mm").
 // Default is "15:04" matching C#'s short-time "t" pattern.
 type TimeFormat struct {
-	// Format is a Go time layout string.
+	// Format is a Go time layout string or a .NET pattern.
 	// Default: "15:04"
 	Format string
 	// UseLocaleSettings is reserved for future locale-aware formatting.
@@ -68,11 +69,11 @@ func (f *TimeFormat) FormatValue(v any) string {
 	// Handle time.Duration: treat as elapsed time from midnight.
 	if d, ok := v.(time.Duration); ok {
 		t := time.Time{}.Add(d)
-		return t.Format(layout)
+		return formatTime(t, layout)
 	}
 
 	if t, ok := toTime(v); ok {
-		return t.Format(layout)
+		return formatTime(t, layout)
 	}
 	return fmt.Sprint(v)
 }

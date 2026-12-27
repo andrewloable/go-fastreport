@@ -699,8 +699,8 @@ Available formats:
 | `format.NumberFormat` | `DecimalDigits`, `DecimalSeparator`, `GroupSeparator`, `NegativePattern` |
 | `format.CurrencyFormat` | as above plus `CurrencySymbol`, `PositivePattern` |
 | `format.PercentFormat` | `DecimalDigits`, `PercentSymbol`, `PositivePattern`, `NegativePattern` — input is a fraction (0.25 → 25%) |
-| `format.DateFormat` | `Format` — a Go layout (`"2006-01-02"`) **or** a C# specifier (`"d"`) |
-| `format.TimeFormat` | `Format` — a Go layout (`"15:04:05"`) |
+| `format.DateFormat` | `Format` — a Go layout (`"2006-01-02"`) **or** a .NET pattern (`"d"`, `"dd/MM/yyyy"`) |
+| `format.TimeFormat` | `Format` — a Go layout (`"15:04:05"`) **or** a .NET pattern (`"t"`, `"HH:mm"`) |
 | `format.BooleanFormat` | `TrueText`, `FalseText` |
 | `format.CustomFormat` | `Format` — a **Go `fmt` verb** such as `"%.2f"`, not a .NET pattern |
 | `format.GeneralFormat` | default `fmt`-style rendering |

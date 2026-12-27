@@ -38,18 +38,13 @@ func TestString_WriteTo_Literal_Empty(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := buf.String()
-	// Empty string: BOM only is FEFF → encoded as \376\377 in octal scheme,
-	// but both bytes are ≥ 0x7F so octal. The BOM is 0xFE, 0xFF.
-	// 0xFE=254, 0xFF=255 → \254 \255
 	if !strings.HasPrefix(got, "(") || !strings.HasSuffix(got, ")") {
 		t.Fatalf("expected parenthesised output, got %q", got)
 	}
 }
 
 func TestString_WriteTo_Literal_Simple(t *testing.T) {
-	// ASCII characters should appear literally inside the parens (after BOM).
-	// BOM (0xFE, 0xFF) will be octal-escaped; then 'A' is 0x00, 0x41.
-	// 0x00 is a plain byte < 0x7F (NUL, no special case → written as char).
+	// Printable ASCII is written as-is, without BOM.
 	s := NewString("A")
 	var buf bytes.Buffer
 	_, err := s.WriteTo(&buf)
@@ -66,9 +61,6 @@ func TestString_WriteTo_Literal_EscapedChars(t *testing.T) {
 	// Verify that special characters are escaped correctly.
 	// We test the escape by creating a string that contains only special chars
 	// and verifying the resulting literal contains the escape sequences.
-	// The UTF-16BE encoding wraps each char: BOM + high byte + low byte.
-	// For ASCII specials, high byte is 0x00 (written as NUL) and low byte
-	// is the special character itself.
 
 	cases := []struct {
 		input   string
@@ -167,18 +159,34 @@ func TestStringToUTF16BE(t *testing.T) {
 	}
 }
 
-func TestString_WriteTo_Literal_HighByte(t *testing.T) {
-	// A character like 'é' (U+00E9) has UTF-16BE: 0x00E9
-	// High byte 0x00 → written as NUL (literal \x00)
-	// Low byte 0xE9 → ≥ 0x7F → octal escape
-	s := NewString("é")
+func TestString_WriteTo_Literal_Exact(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", `()`},
+		{"Adobe", `(Adobe)`},
+		{`a(b)\c`, `(a\(b\)\\c)`},
+		// 'é' (U+00E9) → BOM + 00 E9; bytes ≥ 0x7F as three-digit octal.
+		{"é", `(\376\377` + "\x00" + `\351)`},
+		{"é1", `(\376\377` + "\x00" + `\351` + "\x00" + `1)`},
+		// U+1F600 → surrogate pair D83D DE00.
+		{"😀", `(\376\377\330=\336` + "\x00" + `)`},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		if _, err := NewString(tc.in).WriteTo(&buf); err != nil {
+			t.Fatal(err)
+		}
+		if got := buf.String(); got != tc.want {
+			t.Errorf("NewString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestString_WriteTo_Hex_SurrogatePair(t *testing.T) {
 	var buf bytes.Buffer
-	if _, err := s.WriteTo(&buf); err != nil {
+	if _, err := NewHexString("😀").WriteTo(&buf); err != nil {
 		t.Fatal(err)
 	}
-	got := buf.String()
-	// Should contain a backslash + decimal representation of 0xE9 (233)
-	if !strings.Contains(got, `\233`) {
-		t.Fatalf("expected octal escape for 0xE9, got %q", got)
+	if got, want := buf.String(), "<FEFFD83DDE00>"; got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

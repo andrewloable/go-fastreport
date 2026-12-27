@@ -100,9 +100,10 @@ func TestExporter_MultiPage(t *testing.T) {
 	if !strings.Contains(out, "Identity#2DH") {
 		t.Error("PDF should contain embedded TrueType font with Identity-H encoding")
 	}
-	// Verify the EmbeddedFile stream is present (FontFile2).
-	if !strings.Contains(out, "EmbeddedFile") {
-		t.Error("PDF should contain FontFile2 EmbeddedFile stream")
+	// Verify the font program is embedded, without a /Type (it is not a file
+	// attachment).
+	if !strings.Contains(out, "/FontFile2 ") || strings.Contains(out, "EmbeddedFile") {
+		t.Error("PDF should contain a FontFile2 stream that is not an EmbeddedFile")
 	}
 }
 
@@ -231,7 +232,7 @@ func TestExporter_WatermarkText(t *testing.T) {
 		t.Error("PDF should not be empty")
 	}
 	// The watermark text should be somewhere in the PDF content stream.
-	if !strings.Contains(buf.String(), "CONFIDENTIAL") {
+	if !strings.Contains(buf.String(), sansHex("CONFIDENTIAL")) {
 		t.Error("PDF should contain watermark text 'CONFIDENTIAL'")
 	}
 }

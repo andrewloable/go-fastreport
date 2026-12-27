@@ -184,7 +184,7 @@ func TestRenderWatermark_NilWatermark(t *testing.T) {
 
 	pg := &preview.PreparedPage{Width: 595, Height: 842, Watermark: nil}
 	initial := c.buf.Len()
-	exp.renderWatermark(c, pg)
+	exp.renderWatermark(c, pg, true)
 	if c.buf.Len() != initial {
 		t.Error("expected no output for nil watermark")
 	}
@@ -202,7 +202,7 @@ func TestRenderWatermark_DisabledWatermark(t *testing.T) {
 		Watermark: &preview.PreparedWatermark{Enabled: false},
 	}
 	initial := c.buf.Len()
-	exp.renderWatermark(c, pg)
+	exp.renderWatermark(c, pg, true)
 	if c.buf.Len() != initial {
 		t.Error("expected no output for disabled watermark")
 	}

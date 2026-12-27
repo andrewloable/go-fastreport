@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/jpeg" // register JPEG decoder
 	_ "image/png"  // register PNG decoder
 	"io"
 	"math"
+	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/pdf/core"
@@ -34,9 +35,11 @@ type Exporter struct {
 	catalog *Catalog
 	curPage *Page
 	pp      *preview.PreparedPages // access to blob store for images
-	imgIdx  int                    // counter for unique XObject names
+	images  map[int]*pdfImage      // embedded images by blob index
 	fontMgr *pdfFontManager        // document-level TrueType font embedding
 	docInfo *Info                  // /Info dictionary (metadata)
+
+	userFonts map[fontKey][]byte // fonts registered with AddFont
 
 	// UseCMYK controls color space selection.
 	// When true, colors are emitted using DeviceCMYK (k/K operators).
@@ -45,6 +48,9 @@ type Exporter struct {
 
 	// sigFields accumulates /Widget annotation references for the /AcroForm.
 	sigFields []*core.IndirectObject
+
+	// pageLinks holds page-number links until Finish, when all pages exist.
+	pageLinks []pageLink
 
 	// Document metadata — written to the PDF /Info dictionary in Finish().
 	// These match C# PDFSimpleExport.Config.cs properties.
@@ -117,6 +123,9 @@ func (e *Exporter) Export(pp *preview.PreparedPages, w io.Writer) error {
 // Matches C# PDFSimpleExport.Start() pipeline order (PDFSimpleExport.cs).
 func (e *Exporter) Start() error {
 	e.writer = NewWriter()
+	e.images = nil
+	e.sigFields = nil
+	e.pageLinks = nil
 
 	// Build catalog → pages tree.
 	e.pages = NewPages(e.writer)
@@ -128,6 +137,7 @@ func (e *Exporter) Start() error {
 
 	// Create document-level TrueType font manager.
 	e.fontMgr = NewPDFFontManager(e.writer)
+	e.fontMgr.userFonts = e.userFonts
 
 	return nil
 }
@@ -158,6 +168,7 @@ func (e *Exporter) ExportPageBegin(pg *preview.PreparedPage) error {
 		heightPt = 842 // A4 height in points
 	}
 	e.curPage = NewPage(e.writer, e.pages, widthPt, heightPt)
+	e.renderWatermark(e.curPage.Contents(), pg, false)
 	return nil
 }
 
@@ -183,9 +194,10 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 			} else {
 				e.renderTextObject(contents, b, obj)
 			}
-		// Line and Shape rendered as rectangle outlines.
-		case preview.ObjectTypeLine, preview.ObjectTypeShape:
-			e.renderRectObject(contents, b, obj)
+		case preview.ObjectTypeLine:
+			e.renderLineObject(contents, b, obj)
+		case preview.ObjectTypeShape:
+			e.renderShapeObject(contents, b, obj)
 		case preview.ObjectTypePicture:
 			if obj.IsBarcode && obj.BarcodeModules != nil {
 				// Render barcode as PDF vector paths (crisp at any zoom).
@@ -288,28 +300,44 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		fontAlias = pdfFontAlias(font.Name, bold, italic)
 	}
 
-	// Text color.
+	// Object padding applies to the unrotated box, as in C# TextObject.DrawText.
+	padL, padT := float64(export.PixelsToPoints(obj.PaddingLeft)), float64(export.PixelsToPoints(obj.PaddingTop))
+	padR, padB := float64(export.PixelsToPoints(obj.PaddingRight)), float64(export.PixelsToPoints(obj.PaddingBottom))
+	open := "q "
+	if obj.Clip {
+		open += fmt.Sprintf("%.4f %.4f %.4f %.4f re W n ", xPt, yPt, wPt, hPt)
+	}
+	if wPt > padL+padR {
+		xPt, wPt = xPt+padL, wPt-padL-padR
+	}
+	if hPt > padT+padB {
+		yPt, hPt = yPt+padB, hPt-padT-padB
+	}
+
+	// Rotated text is laid out in a box centred on the origin, which the cm
+	// operator below turns clockwise around the object's centre. 90° and 270°
+	// lay out along the object's height.
 	tc := obj.TextColor
+	open += e.pdfFillColorOp(tc)
+	if angle := ((obj.Angle % 360) + 360) % 360; angle != 0 {
+		sin, cos := math.Sincos(float64(angle) * math.Pi / 180)
+		open += fmt.Sprintf(" %.6f %.6f %.6f %.6f %.4f %.4f cm",
+			cos, -sin, sin, cos, xPt+wPt/2, yPt+hPt/2)
+		if angle == 90 || angle == 270 {
+			wPt, hPt = hPt, wPt
+		}
+		xPt, yPt = -wPt/2, -hPt/2
+	}
 
 	// Line height: 1.2× font size (in points).
 	fontPt := float64(font.Size)
 	lineHeight := fontPt * 1.2
 
-	// Padding: 2px on each side so text doesn't touch the border.
-	const padPx = 2
-	padPt := float64(export.PixelsToPoints(padPx))
-	innerX := xPt + padPt
-	innerW := wPt - 2*padPt
-	if innerW <= 0 {
-		innerW = wPt
-		innerX = xPt
-	}
-
 	// Split text into lines, respecting word-wrap and hard newlines.
 	measureFn := func(text string) float64 {
 		return e.measureText(fontAlias, text, fontPt)
 	}
-	lines := pdfWrapTextFn(obj.Text, innerW, measureFn, obj.WordWrap)
+	lines := pdfWrapTextFn(obj.Text, wPt, measureFn, obj.WordWrap)
 	if len(lines) == 0 {
 		return
 	}
@@ -317,15 +345,17 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 	totalTextH := float64(len(lines)) * lineHeight
 
 	// Vertical starting position based on VertAlign.
-	// PDF y is bottom-up; yPt is the bottom of the object box.
+	// PDF y is bottom-up; yPt is the bottom of the object box. The baseline is
+	// one font size below the top of a line, which leaves room for descenders
+	// inside the (possibly clipped) box.
 	var startY float64
 	switch obj.VertAlign {
 	case 1: // Center
-		startY = yPt + (hPt+totalTextH)/2 - lineHeight
+		startY = yPt + (hPt+totalTextH)/2 - fontPt
 	case 2: // Bottom
-		startY = yPt + totalTextH - lineHeight
+		startY = yPt + totalTextH - fontPt
 	default: // Top (0)
-		startY = yPt + hPt - lineHeight
+		startY = yPt + hPt - fontPt
 	}
 	// Clamp so first line baseline is inside the box.
 	if startY > yPt+hPt-fontPt {
@@ -334,11 +364,24 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 
 	// Write PDF text block.
 	// Use Tm (text matrix) for absolute line positioning to avoid Td accumulation.
-	c.WriteString(fmt.Sprintf("q %s\n", e.pdfFillColorOp(tc)))
-	c.WriteString("BT\n")
+	c.WriteString(open + "\nBT\n")
 	c.WriteString(fmt.Sprintf("/%s %.2f Tf\n", fontAlias, fontPt))
 
 	isEmbedded := strings.HasPrefix(fontAlias, "EF")
+
+	// Underline and strikeout are drawn after ET: paths are not allowed inside
+	// a text object.
+	type rule struct{ x, y, w float64 }
+	var rules []rule
+
+	showText := func(x, y float64, text string) {
+		// Tm sets text line matrix: [1 0 0 1 tx ty] = identity with translation.
+		str := "(" + pdfEscape(text) + ")"
+		if isEmbedded && e.fontMgr != nil {
+			str = e.fontMgr.EncodeText(fontAlias, text)
+		}
+		c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm %s Tj\n", x, y, str))
+	}
 
 	for i, line := range lines {
 		lineY := startY - float64(i)*lineHeight
@@ -347,45 +390,61 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		}
 
 		// Horizontal alignment.
-		lineX := innerX
-		lineW := e.measureText(fontAlias, line, fontPt)
-		var wordSpacing float64
+		lineX := xPt
+		lineW := measureFn(line.text)
 		switch obj.HorzAlign {
 		case 1: // Center
 			lineX = xPt + (wPt-lineW)/2
 		case 2: // Right
-			lineX = xPt + wPt - lineW - padPt
-		case 3: // Justify — spread words, but not on the last line
-			lineX = innerX
-			if obj.WordWrap && i < len(lines)-1 {
-				wordCount := float64(strings.Count(line, " "))
-				if wordCount > 0 {
-					ws := (innerW - lineW) / wordCount
-					if ws > 0 { // only expand, never compress
-						wordSpacing = ws
-					}
-				}
-			}
+			lineX = xPt + wPt - lineW
 		}
 		if lineX < xPt {
 			lineX = xPt
 		}
 
-		// Tm sets text line matrix: [1 0 0 1 tx ty] = identity with translation.
-		if wordSpacing != 0 {
-			c.WriteString(fmt.Sprintf("%.4f Tw\n", wordSpacing))
+		// Justify all but the last line of each paragraph; ForceJustify adds the
+		// very last line (C# TextRenderer.AlignLines). Every word is positioned
+		// on its own because Tw does not apply to 2-byte (Identity-H) codes.
+		justified := false
+		if obj.HorzAlign == 3 && (!line.last || obj.ForceJustify && i == len(lines)-1) {
+			words := strings.Fields(line.text)
+			free := wPt
+			for _, w := range words {
+				free -= measureFn(w)
+			}
+			if len(words) > 1 && free > 0 {
+				justified = true
+				gap := free / float64(len(words)-1)
+				wx := xPt
+				for j, w := range words {
+					next := wx + measureFn(w) + gap
+					if j < len(words)-1 {
+						w += " " // keeps the space for copy and search
+					}
+					showText(wx, lineY, w)
+					wx = next
+				}
+				lineW = wPt
+			}
 		}
-		if isEmbedded && e.fontMgr != nil {
-			hexStr := e.fontMgr.EncodeText(fontAlias, line)
-			c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm %s Tj\n", lineX, lineY, hexStr))
-		} else {
-			c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm (%s) Tj\n", lineX, lineY, pdfEscape(line)))
+		if !justified {
+			showText(lineX, lineY, line.text)
 		}
-		if wordSpacing != 0 {
-			c.WriteString("0 Tw\n")
+
+		if lineW > 0 {
+			if font.Style&style.FontStyleUnderline != 0 {
+				rules = append(rules, rule{lineX, lineY - 0.1*fontPt, lineW})
+			}
+			if font.Style&style.FontStyleStrikeout != 0 {
+				rules = append(rules, rule{lineX, lineY + 0.3*fontPt, lineW})
+			}
 		}
 	}
-	c.WriteString("ET\nQ\n")
+	c.WriteString("ET\n")
+	for _, r := range rules {
+		e.pdfFillRect(c, r.x, r.y, r.w, 0.05*fontPt, tc)
+	}
+	c.WriteString("Q\n")
 }
 
 // pdfWrapText splits text into lines that fit within maxWidth (in points),
@@ -393,43 +452,62 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 // Hard newlines (\n) are always honoured. If wordWrap is false, each paragraph
 // is emitted as a single line without breaking.
 func pdfWrapText(text string, maxWidth, fontPt float64, wordWrap bool) []string {
-	return pdfWrapTextFn(text, maxWidth, func(s string) float64 {
+	var lines []string
+	for _, l := range pdfWrapTextFn(text, maxWidth, func(s string) float64 {
 		return pdfEstimateTextWidth(s, fontPt)
-	}, wordWrap)
+	}, wordWrap) {
+		lines = append(lines, l.text)
+	}
+	return lines
+}
+
+// pdfLine is one laid-out line of text.
+type pdfLine struct {
+	text string
+	last bool // last line of its paragraph
 }
 
 // pdfWrapTextFn is like pdfWrapText but accepts a custom width measurement
 // function, enabling accurate glyph-advance-based measurement for embedded fonts.
-func pdfWrapTextFn(text string, maxWidth float64, measureFn func(string) float64, wordWrap bool) []string {
+// Words wider than maxWidth are broken between characters.
+func pdfWrapTextFn(text string, maxWidth float64, measureFn func(string) float64, wordWrap bool) []pdfLine {
 	// Split on hard newlines first.
 	paragraphs := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var lines []string
+	var lines []pdfLine
 	for _, para := range paragraphs {
-		if para == "" {
-			lines = append(lines, "")
-			continue
-		}
 		if !wordWrap {
-			lines = append(lines, para)
+			lines = append(lines, pdfLine{para, true})
 			continue
 		}
 		// Word-wrap within this paragraph.
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			lines = append(lines, "")
-			continue
-		}
-		current := words[0]
-		for _, w := range words[1:] {
-			candidate := current + " " + w
-			if measureFn(candidate) <= maxWidth {
-				current = candidate
-			} else {
-				lines = append(lines, current)
-				current = w
+		current := ""
+		for _, w := range strings.Fields(para) {
+			if current != "" {
+				if candidate := current + " " + w; measureFn(candidate) <= maxWidth {
+					current = candidate
+					continue
+				}
+				lines = append(lines, pdfLine{current, false})
 			}
+			// Break a word that is longer than the line.
+			for measureFn(w) > maxWidth {
+				n, width := len(w), 0.0
+				for i, r := range w {
+					width += measureFn(string(r))
+					if i > 0 && width > maxWidth {
+						n = i
+						break
+					}
+				}
+				if n == len(w) { // a single character
+					break
+				}
+				lines = append(lines, pdfLine{w[:n], false})
+				w = w[n:]
+			}
+			current = w
 		}
-		lines = append(lines, current)
+		lines = append(lines, pdfLine{current, true})
 	}
 	return lines
 }
@@ -449,25 +527,118 @@ func (e *Exporter) measureText(alias, text string, fontPt float64) float64 {
 	return pdfEstimateTextWidth(text, fontPt)
 }
 
-// renderRectObject draws fill and border for Line/Shape objects.
-func (e *Exporter) renderRectObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
-	xPt := float64(export.PixelsToPoints(obj.Left))
-	yPt := e.curPage.Height - float64(export.PixelsToPoints(b.Top+obj.Top+obj.Height))
-	wPt := float64(export.PixelsToPoints(obj.Width))
-	hPt := float64(export.PixelsToPoints(obj.Height))
+// objectRectPt converts the object's bounds to PDF points. x, y is the
+// bottom-left corner; w and h keep the sign of the object's size.
+func (e *Exporter) objectRectPt(b *preview.PreparedBand, obj preview.PreparedObject) (x, y, w, h float64) {
+	return float64(export.PixelsToPoints(obj.Left)),
+		e.curPage.Height - float64(export.PixelsToPoints(b.Top+obj.Top+obj.Height)),
+		float64(export.PixelsToPoints(obj.Width)),
+		float64(export.PixelsToPoints(obj.Height))
+}
 
-	// Fill background.
+// pdfPenOp returns the operators selecting the colour and width of a line or
+// shape outline: the left border line, defaulting to a black 1px pen.
+func (e *Exporter) pdfPenOp(b *style.Border) string {
+	col, width := color.RGBA{A: 255}, float32(1)
+	if l := b.Lines[0]; l != nil {
+		if l.Color.A > 0 {
+			col = l.Color
+		}
+		if l.Width > 0 {
+			width = l.Width
+		}
+	}
+	return fmt.Sprintf("%s %.3f w", e.pdfStrokeColorOp(col), float64(export.PixelsToPoints(width)))
+}
+
+// renderLineObject strokes a LineObject. A diagonal line runs from the
+// object's Left/Top by its signed Width/Height; other lines run along the
+// longer side.
+// ponytail: dash styles and line caps are not drawn.
+func (e *Exporter) renderLineObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	x, y, w, h := e.objectRectPt(b, obj)
+	x1, y1, x2, y2 := x, y+h, x+w, y
+	if !obj.LineDiagonal {
+		if math.Abs(w) >= math.Abs(h) {
+			y1 = y + h/2
+			y2 = y1
+		} else {
+			x1 = x + w/2
+			x2 = x1
+		}
+	}
+	c.WriteString(fmt.Sprintf("q %s %.4f %.4f m %.4f %.4f l S Q\n", e.pdfPenOp(&obj.Border), x1, y1, x2, y2))
+}
+
+// renderShapeObject fills and outlines a ShapeObject.
+// Geometry follows C# ShapeObject.Draw (ShapeObject.cs).
+func (e *Exporter) renderShapeObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	x, y, w, h := e.objectRectPt(b, obj)
+
+	// Containers arrive as rectangles too; their border has individual sides.
+	if obj.ShapeKind == 0 && obj.Border.VisibleLines != style.BorderLinesNone {
+		if obj.FillColor.A > 0 {
+			e.pdfFillRect(c, x, y, w, h, obj.FillColor)
+		}
+		e.pdfDrawBorder(c, x, y, w, h, &obj.Border)
+		return
+	}
+
+	var path string
+	switch obj.ShapeKind {
+	case 1: // RoundRectangle: Curve is the arc diameter in tens of pixels
+		d := math.Min(w, h)
+		if obj.ShapeCurve == 0 {
+			d /= 4
+		} else {
+			d = math.Min(d, float64(export.PixelsToPoints(obj.ShapeCurve*10)))
+		}
+		path = pdfRoundRectPath(x, y, w, h, d/2, d/2)
+	case 2: // Ellipse
+		path = pdfRoundRectPath(x, y, w, h, w/2, h/2)
+	case 3: // Triangle
+		path = fmt.Sprintf("%.4f %.4f m %.4f %.4f l %.4f %.4f l h", x+w/2, y+h, x+w, y, x, y)
+	case 4: // Diamond
+		path = fmt.Sprintf("%.4f %.4f m %.4f %.4f l %.4f %.4f l %.4f %.4f l h",
+			x+w/2, y+h, x+w, y+h/2, x+w/2, y, x, y+h/2)
+	default: // Rectangle
+		path = fmt.Sprintf("%.4f %.4f %.4f %.4f re", x, y, w, h)
+	}
+
+	pen := e.pdfPenOp(&obj.Border)
 	if obj.FillColor.A > 0 {
-		e.pdfFillRect(c, xPt, yPt, wPt, hPt, obj.FillColor)
+		c.WriteString(fmt.Sprintf("q %s %s %s B Q\n", e.pdfFillColorOp(obj.FillColor), pen, path))
+	} else {
+		c.WriteString(fmt.Sprintf("q %s %s S Q\n", pen, path))
 	}
+}
 
-	// Border.
-	e.pdfDrawBorder(c, xPt, yPt, wPt, hPt, &obj.Border)
-
-	// If no border was specified but it's a shape, draw a simple outline.
-	if obj.Border.VisibleLines == style.BorderLinesNone {
-		c.WriteString(fmt.Sprintf("%.2f %.2f %.2f %.2f re S\n", xPt, yPt, wPt, hPt))
+// pdfRoundRectPath returns a closed path for a rectangle whose corners are
+// quarter ellipses of radius rx, ry. With rx=w/2 and ry=h/2 it is an ellipse.
+func pdfRoundRectPath(x, y, w, h, rx, ry float64) string {
+	const k = 0.5523 // Bezier approximation of a quarter circle
+	cx, cy := rx*(1-k), ry*(1-k)
+	r, t := x+w, y+h
+	var sb strings.Builder
+	line := func(px, py float64) {
+		if rx*2 != w || ry*2 != h { // an ellipse has no straight sides
+			fmt.Fprintf(&sb, "%.4f %.4f l ", px, py)
+		}
 	}
+	curve := func(x1, y1, x2, y2, x3, y3 float64) {
+		fmt.Fprintf(&sb, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x1, y1, x2, y2, x3, y3)
+	}
+	fmt.Fprintf(&sb, "%.4f %.4f m ", x+rx, t)
+	line(r-rx, t)
+	curve(r-cx, t, r, t-cy, r, t-ry)
+	line(r, y+ry)
+	curve(r, y+cy, r-cx, y, r-rx, y)
+	line(x+rx, y)
+	curve(x+cx, y, x, y+cy, x, y+ry)
+	line(x, t-ry)
+	curve(x, t-cy, x+cx, t, x+rx, t)
+	sb.WriteString("h")
+	return sb.String()
 }
 
 // renderPolyPath draws a polyline or polygon path in PDF.
@@ -660,29 +831,16 @@ func (e *Exporter) renderHyperlinkAnnotation(b *preview.PreparedBand, obj previe
 		annotDict.Add("A", actionDict)
 
 	case hyperlinkPageNumber:
-		// Internal GoTo action — navigate to the Nth page.
-		pages := e.pages.PageList()
+		// Internal GoTo action — navigate to the Nth page of the report.
 		pageNo := 0
 		for _, c := range obj.HyperlinkValue {
 			if c >= '0' && c <= '9' {
 				pageNo = pageNo*10 + int(c-'0')
 			}
 		}
-		pageNo-- // convert 1-based to 0-based
-		if pageNo >= 0 && pageNo < len(pages) {
-			dest := core.NewArray(
-				core.NewRef(pages[pageNo].Obj()),
-				core.NewName("XYZ"),
-				core.NewInt(0),
-				core.NewFloat(pages[pageNo].Height),
-				core.NewInt(0),
-			)
-			actionDict := core.NewDictionary()
-			actionDict.Add("Type", core.NewName("Action"))
-			actionDict.Add("S", core.NewName("GoTo"))
-			actionDict.Add("D", dest)
-			annotDict.Add("A", actionDict)
-		}
+		// The target may not be written yet: see writePageLinks.
+		e.pageLinks = append(e.pageLinks, pageLink{e.curPage, annotDict, pageNo - 1})
+		return
 
 	case hyperlinkBookmark:
 		// GoTo named destination.
@@ -694,6 +852,48 @@ func (e *Exporter) renderHyperlinkAnnotation(b *preview.PreparedBand, obj previe
 	}
 
 	e.curPage.AddAnnotation(annotDict)
+}
+
+// pageLink is a link annotation whose target page is not resolved yet.
+type pageLink struct {
+	page    *Page
+	annot   *core.Dictionary
+	pageIdx int // zero-based index in the report
+}
+
+// exportedPage returns the PDF page for a zero-based report page index, or nil
+// if that page is not part of the export.
+func (e *Exporter) exportedPage(reportIdx int) *Page {
+	pages := e.pages.PageList()
+	for i, idx := range e.Pages() {
+		if idx == reportIdx && i < len(pages) {
+			return pages[i]
+		}
+	}
+	return nil
+}
+
+// writePageLinks adds the collected page-number links to their pages. Links to
+// pages that are not exported are dropped.
+func (e *Exporter) writePageLinks() {
+	for _, l := range e.pageLinks {
+		target := e.exportedPage(l.pageIdx)
+		if target == nil {
+			continue
+		}
+		actionDict := core.NewDictionary()
+		actionDict.Add("Type", core.NewName("Action"))
+		actionDict.Add("S", core.NewName("GoTo"))
+		actionDict.Add("D", core.NewArray(
+			core.NewRef(target.Obj()),
+			core.NewName("XYZ"),
+			core.NewInt(0),
+			core.NewFloat(target.Height),
+			core.NewInt(0),
+		))
+		l.annot.Add("A", actionDict)
+		l.page.AddAnnotation(l.annot)
+	}
 }
 
 // renderDigitalSignatureField creates a PDF /Widget annotation for a digital
@@ -822,92 +1022,45 @@ func pdfFontAlias(name string, bold, italic bool) string {
 	}
 }
 
-// ExportPageEnd finalises the current PDF page, rendering any watermark.
+// ExportPageEnd finalises the current PDF page.
 func (e *Exporter) ExportPageEnd(pg *preview.PreparedPage) error {
 	if e.curPage != nil {
-		if pg != nil && pg.Watermark != nil && pg.Watermark.Enabled {
-			e.renderWatermark(e.curPage.Contents(), pg)
-		}
+		e.renderWatermark(e.curPage.Contents(), pg, true)
 		e.curPage.Contents().Finalize()
 		e.curPage = nil
 	}
 	return nil
 }
 
-// renderWatermark draws the watermark (text and/or image) on the PDF page.
-// It respects ShowTextOnTop / ShowImageOnTop ordering: items not "on top"
-// are emitted first (behind content), items "on top" after (this function is
-// called twice from ExportPageEnd — once before content via ExportPageBegin
-// and once after via ExportPageEnd using the onTop flag).
-func (e *Exporter) renderWatermark(c *Contents, pg *preview.PreparedPage) {
-	wm := pg.Watermark
-	if wm == nil || !wm.Enabled {
+// renderWatermark draws the watermark parts (image, then text) whose
+// ShowImageOnTop / ShowTextOnTop equals onTop. It is called before the page
+// content with false and after it with true.
+func (e *Exporter) renderWatermark(c *Contents, pg *preview.PreparedPage, onTop bool) {
+	if pg == nil || pg.Watermark == nil || !pg.Watermark.Enabled {
 		return
 	}
-	// Render image watermark (behind text in Z order).
-	if wm.ImageBlobIdx >= 0 && e.pp != nil {
+	wm := pg.Watermark
+	if wm.ImageBlobIdx >= 0 && e.pp != nil && wm.ShowImageOnTop == onTop {
 		e.renderWatermarkImage(c, pg, wm)
 	}
-	// Render text watermark on top of image watermark.
-	if wm.Text != "" {
+	if wm.Text != "" && wm.ShowTextOnTop == onTop {
 		e.renderWatermarkText(c, pg, wm)
 	}
 }
 
 // renderWatermarkImage embeds a blob-stored image as a full-page (or sized) watermark.
 func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, wm *preview.PreparedWatermark) {
-	data := e.pp.BlobStore.Get(wm.ImageBlobIdx)
-	if len(data) == 0 {
+	img := e.embedImage(wm.ImageBlobIdx)
+	if img == nil {
 		return
 	}
 
 	widthPt := float64(export.PixelsToPoints(pg.Width))
 	heightPt := float64(export.PixelsToPoints(pg.Height))
 
-	// Decode image to obtain dimensions.
-	imgCfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return
-	}
-	imgW := float64(imgCfg.Width)
-	imgH := float64(imgCfg.Height)
-
-	// Build PDF image stream (same as renderPictureObject).
-	imgStream := core.NewStream()
-	imgStream.Dict.Add("Type", core.NewName("XObject"))
-	imgStream.Dict.Add("Subtype", core.NewName("Image"))
-
-	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
-		imgStream.Compressed = false
-		imgStream.Dict.Add("Filter", core.NewName("DCTDecode"))
-		imgStream.Data = data
-	} else {
-		img, _, decErr := image.Decode(bytes.NewReader(data))
-		if decErr != nil {
-			return
-		}
-		bounds := img.Bounds()
-		rgba := image.NewNRGBA(bounds)
-		draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-		rgb := make([]byte, 0, bounds.Dx()*bounds.Dy()*3)
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				px := rgba.NRGBAAt(x, y)
-				rgb = append(rgb, px.R, px.G, px.B)
-			}
-		}
-		imgStream.Compressed = true
-		imgStream.Data = rgb
-	}
-	imgStream.Dict.Add("Width", core.NewInt(int(imgW)))
-	imgStream.Dict.Add("Height", core.NewInt(int(imgH)))
-	imgStream.Dict.Add("ColorSpace", core.NewName("DeviceRGB"))
-	imgStream.Dict.Add("BitsPerComponent", core.NewInt(8))
-
-	xObjRef := e.writer.NewObject(imgStream)
-	imgName := fmt.Sprintf("WmIm%d", e.imgIdx)
-	e.imgIdx++
-	e.curPage.AddXObject(imgName, xObjRef)
+	imgW, imgH := float64(img.w), float64(img.h)
+	imgName := fmt.Sprintf("WmIm%d", wm.ImageBlobIdx)
+	e.curPage.AddXObject(imgName, img.obj)
 
 	// Transparency.
 	opacity := 1.0 - float64(wm.ImageTransparency)
@@ -918,7 +1071,7 @@ func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, w
 	gsDict.Add("Type", core.NewName("ExtGState"))
 	gsDict.Add("ca", core.NewFloat(opacity))
 	gsDict.Add("CA", core.NewFloat(opacity))
-	gsName := fmt.Sprintf("WmGs%d", e.imgIdx)
+	gsName := "WmGs"
 	e.curPage.AddExtGState(gsName, gsDict)
 
 	// Compute destination rectangle in PDF points (origin bottom-left).
@@ -961,78 +1114,46 @@ func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, w
 	c.WriteString("Q\n")
 }
 
-// renderWatermarkText draws the watermark text (if any) as a centred, semi-transparent
-// text string on the PDF page using the cm (current transformation matrix) operator
-// to rotate the text diagonally.
+// renderWatermarkText draws the watermark text centred on the page. Like C#
+// Watermark.DrawText it is a rotated, centred text object the size of the page.
 func (e *Exporter) renderWatermarkText(c *Contents, pg *preview.PreparedPage, wm *preview.PreparedWatermark) {
 	if wm.Text == "" {
 		return
 	}
-	widthPt := float64(export.PixelsToPoints(pg.Width))
-	heightPt := float64(export.PixelsToPoints(pg.Height))
 
-	// Rotation angle in radians.
-	var angleDeg float64
+	// Clockwise angle; the diagonals follow the page's diagonal.
+	diagonal := int(math.Atan(float64(pg.Height)/float64(pg.Width)) * 180 / math.Pi)
+	var angle int
 	switch wm.TextRotation {
 	case preview.WatermarkTextRotationVertical:
-		angleDeg = 90
+		angle = 270
 	case preview.WatermarkTextRotationForwardDiagonal:
-		angleDeg = 45
+		angle = 360 - diagonal
 	case preview.WatermarkTextRotationBackwardDiagonal:
-		angleDeg = -45
-	default: // Horizontal
-		angleDeg = 0
-	}
-	angleRad := angleDeg * 3.14159265358979 / 180.0
-	cos := math.Cos(angleRad)
-	sin := math.Sin(angleRad)
-
-	// Font size in points — use the watermark font size directly (already in pt).
-	fontSize := float64(wm.Font.Size)
-	if fontSize <= 0 {
-		fontSize = 60
+		angle = diagonal
 	}
 
-	// Centre of the page.
-	cx := widthPt / 2
-	cy := heightPt / 2
-
-	// Encode the watermark text as a PDF string literal (basic ASCII escape).
-	escaped := pdfEscape(wm.Text)
-
-	col := wm.TextColor
-	// alpha: col.A = 0 → fully opaque; col.A = 255 → invisible.
-	// Convert to PDF /ca fill opacity (0.0 = transparent, 1.0 = opaque).
-	fillOpacity := 1.0 - float64(col.A)/255.0
-	if fillOpacity > 0.9 {
-		fillOpacity = 0.3 // default light transparency when no alpha specified
+	font := wm.Font
+	if font.Size <= 0 {
+		font.Size = 60
 	}
 
-	// Register an ExtGState with the fill opacity (/ca) for this watermark.
+	opacity := float64(wm.TextColor.A) / 255
 	gsDict := core.NewDictionary()
 	gsDict.Add("Type", core.NewName("ExtGState"))
-	gsDict.Add("ca", core.NewFloat(fillOpacity)) // fill opacity
-	gsDict.Add("CA", core.NewFloat(fillOpacity)) // stroke opacity
+	gsDict.Add("ca", core.NewFloat(opacity)) // fill opacity
+	gsDict.Add("CA", core.NewFloat(opacity)) // stroke opacity
 	e.curPage.AddExtGState("WM1", gsDict)
 
-	// Write PDF operators: rotate+centre transformation, apply ExtGState, draw text.
-	c.WriteString("q\n")
-	// Set fill colour.
-	c.WriteString(fmt.Sprintf("%s\n", e.pdfFillColorOp(col)))
-	// Apply rotation matrix centred at (cx, cy).
-	c.WriteString(fmt.Sprintf("%.6f %.6f %.6f %.6f %.4f %.4f cm\n",
-		cos, sin, -sin, cos, cx, cy))
-	// Apply graphics state with proper transparency.
-	c.WriteString("/WM1 gs\n")
-	// Text block.
-	c.WriteString("BT\n")
-	c.WriteString(fmt.Sprintf("/F1 %.2f Tf\n", fontSize))
-	c.WriteString("0 Tr\n") // Tr 0 = fill (normal rendering mode)
-	// Centre the text horizontally (approximate: half the font size * num chars).
-	approxW := fontSize * float64(len(wm.Text)) * 0.5
-	c.WriteString(fmt.Sprintf("%.4f %.4f Td\n", -approxW/2, -fontSize/2))
-	c.WriteString(fmt.Sprintf("(%s) Tj\n", escaped))
-	c.WriteString("ET\n")
+	c.WriteString("q /WM1 gs\n")
+	// The box is three pages wide and high around the page centre, so that text
+	// longer than the page width stays centred.
+	e.renderTextObject(c, &preview.PreparedBand{}, preview.PreparedObject{
+		Kind: preview.ObjectTypeText,
+		Left: -pg.Width, Top: -pg.Height, Width: 3 * pg.Width, Height: 3 * pg.Height,
+		Angle: angle, Text: wm.Text, Font: font, TextColor: wm.TextColor,
+		HorzAlign: 1, VertAlign: 1,
+	})
 	c.WriteString("Q\n")
 }
 
@@ -1044,6 +1165,7 @@ func (e *Exporter) Finish() error {
 		return nil
 	}
 	if e.catalog != nil && e.pp != nil {
+		e.writePageLinks()
 		e.writeOutlines()
 		e.writeNamedDests()
 	}
@@ -1076,7 +1198,6 @@ func (e *Exporter) writeOutlines() {
 	if outline == nil || len(outline.Root.Children) == 0 {
 		return
 	}
-	pages := e.pages.PageList()
 
 	// Recursive builder — returns the outline item indirect object.
 	// We forward-declare buildItem so it can recurse.
@@ -1092,8 +1213,7 @@ func (e *Exporter) writeOutlines() {
 		dict.Add("Parent", core.NewRef(parentRef))
 
 		// /Dest [pageRef /XYZ left top zoom]
-		if item.PageIdx >= 0 && item.PageIdx < len(pages) {
-			pg := pages[item.PageIdx]
+		if pg := e.exportedPage(item.PageIdx); pg != nil {
 			// Y in PDF is bottom-up; convert OffsetY (top-down pixels) to points.
 			yPt := pg.Height - float64(export.PixelsToPoints(item.OffsetY))
 			dest := core.NewArray(
@@ -1175,15 +1295,20 @@ func (e *Exporter) writeNamedDests() {
 	if bk == nil || bk.Count() == 0 {
 		return
 	}
-	pages := e.pages.PageList()
 
 	// Build a flat /Names array: [(name1) dest1 (name2) dest2 ...]
+	// A name tree must be sorted: readers search it.
+	sorted := slices.Clone(bk.All())
+	slices.SortStableFunc(sorted, func(a, b *preview.Bookmark) int {
+		// Order of the UTF-16 strings that are written.
+		return slices.Compare(utf16.Encode([]rune(a.Name)), utf16.Encode([]rune(b.Name)))
+	})
 	namesArr := core.NewArray()
-	for _, bookmark := range bk.All() {
-		if bookmark.PageIdx < 0 || bookmark.PageIdx >= len(pages) {
+	for _, bookmark := range sorted {
+		pg := e.exportedPage(bookmark.PageIdx)
+		if pg == nil {
 			continue
 		}
-		pg := pages[bookmark.PageIdx]
 		yPt := pg.Height - float64(export.PixelsToPoints(bookmark.OffsetY))
 		dest := core.NewArray(
 			core.NewRef(pg.Obj()),
@@ -1202,68 +1327,107 @@ func (e *Exporter) writeNamedDests() {
 	e.catalog.SetNamedDests(destsObj)
 }
 
-// renderPictureObject embeds an image from the blob store as a PDF XObject.
-// It supports JPEG (embedded directly with /DCTDecode) and any format
-// decodable by the Go standard library (converted to raw RGB + /FlateDecode).
-func (e *Exporter) renderPictureObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
-	data := e.pp.BlobStore.Get(obj.BlobIdx)
+// pdfImage is an image XObject with its pixel size.
+type pdfImage struct {
+	obj  *core.IndirectObject
+	w, h int
+}
+
+// embedImage returns the image XObject for a blob, writing it to the document
+// on first use. It returns nil when the blob is missing or not decodable.
+//
+// JPEG data is embedded as-is with /DCTDecode. Any other format the Go standard
+// library decodes becomes raw 8-bit RGB, with an /SMask if it has transparency.
+func (e *Exporter) embedImage(blobIdx int) *pdfImage {
+	if img, ok := e.images[blobIdx]; ok {
+		return img
+	}
+	data := e.pp.BlobStore.Get(blobIdx)
 	if len(data) == 0 {
-		return
+		return nil
 	}
 
-	// Build the PDF image stream.
-	imgStream := core.NewStream()
-	imgStream.Dict.Add("Type", core.NewName("XObject"))
-	imgStream.Dict.Add("Subtype", core.NewName("Image"))
+	newStream := func(w, h int, colorSpace string) *core.Stream {
+		s := core.NewStream() // FlateDecode via Stream.WriteTo
+		s.Dict.Add("Type", core.NewName("XObject"))
+		s.Dict.Add("Subtype", core.NewName("Image"))
+		s.Dict.Add("Width", core.NewInt(w))
+		s.Dict.Add("Height", core.NewInt(h))
+		s.Dict.Add("ColorSpace", core.NewName(colorSpace))
+		s.Dict.Add("BitsPerComponent", core.NewInt(8))
+		return s
+	}
 
-	var imgW, imgH int
-
+	var stream *core.Stream
+	var w, h int
 	// Detect JPEG by magic bytes (0xFF 0xD8).
 	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
-		// JPEG: embed raw bytes with DCTDecode filter (no re-compression).
-		imgStream.Compressed = false
-		imgStream.Dict.Add("Filter", core.NewName("DCTDecode"))
-		imgStream.Data = data
-
-		// Decode just to get dimensions.
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			return
+			return nil
 		}
-		imgW, imgH = cfg.Width, cfg.Height
+		w, h = cfg.Width, cfg.Height
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			stream = newStream(w, h, "DeviceGray")
+		case color.CMYKModel:
+			stream = newStream(w, h, "DeviceCMYK")
+			// Adobe writes CMYK JPEGs inverted.
+			decode := core.NewArray()
+			for i := 0; i < 4; i++ {
+				decode.Add(core.NewInt(1))
+				decode.Add(core.NewInt(0))
+			}
+			stream.Dict.Add("Decode", decode)
+		default:
+			stream = newStream(w, h, "DeviceRGB")
+		}
+		stream.Compressed = false
+		stream.Dict.Add("Filter", core.NewName("DCTDecode"))
+		stream.Data = data
 	} else {
-		// Generic: decode via Go's image package, emit raw 8-bit RGB + FlateDecode.
-		img, _, err := image.Decode(bytes.NewReader(data))
+		src, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
-			return
+			return nil
 		}
-		bounds := img.Bounds()
-		imgW, imgH = bounds.Dx(), bounds.Dy()
-
-		// Convert to NRGBA then extract RGB bytes.
-		rgba := image.NewNRGBA(bounds)
-		draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-		rgb := make([]byte, 0, imgW*imgH*3)
+		bounds := src.Bounds()
+		w, h = bounds.Dx(), bounds.Dy()
+		rgb := make([]byte, 0, w*h*3)
+		alpha := make([]byte, 0, w*h)
+		opaque := true
 		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				c4 := rgba.NRGBAAt(x, y)
-				rgb = append(rgb, c4.R, c4.G, c4.B)
+				px := color.NRGBAModel.Convert(src.At(x, y)).(color.NRGBA)
+				rgb = append(rgb, px.R, px.G, px.B)
+				alpha = append(alpha, px.A)
+				opaque = opaque && px.A == 255
 			}
 		}
-		imgStream.Compressed = true // FlateDecode via Stream.WriteTo
-		imgStream.Data = rgb
+		stream = newStream(w, h, "DeviceRGB")
+		stream.Data = rgb
+		if !opaque {
+			mask := newStream(w, h, "DeviceGray")
+			mask.Data = alpha
+			stream.Dict.Add("SMask", core.NewRef(e.writer.NewObject(mask)))
+		}
 	}
 
-	imgStream.Dict.Add("Width", core.NewInt(imgW))
-	imgStream.Dict.Add("Height", core.NewInt(imgH))
-	imgStream.Dict.Add("ColorSpace", core.NewName("DeviceRGB"))
-	imgStream.Dict.Add("BitsPerComponent", core.NewInt(8))
+	img := &pdfImage{obj: e.writer.NewObject(stream), w: w, h: h}
+	if e.images == nil {
+		e.images = make(map[int]*pdfImage)
+	}
+	e.images[blobIdx] = img
+	return img
+}
 
-	// Register as an indirect object and add to page resources.
-	xObjRef := e.writer.NewObject(imgStream)
-	imgName := fmt.Sprintf("Im%d", e.imgIdx)
-	e.imgIdx++
-	e.curPage.AddXObject(imgName, xObjRef)
+// renderPictureObject places an image from the blob store on the page.
+func (e *Exporter) renderPictureObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	img := e.embedImage(obj.BlobIdx)
+	if img == nil {
+		return
+	}
+	imgName := fmt.Sprintf("Im%d", obj.BlobIdx)
+	e.curPage.AddXObject(imgName, img.obj)
 
 	// Emit content stream operators to place the image.
 	// PDF coordinate origin is bottom-left; Y increases upward.

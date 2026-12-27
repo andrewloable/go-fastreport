@@ -5,6 +5,8 @@ package pdf
 // they have access to unexported functions and types.
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -40,37 +42,62 @@ func TestRenderTextObject_InnerWZero(t *testing.T) {
 	}
 }
 
-// TestRenderTextObject_JustifyWordSpacing covers the HorzAlign=3 (Justify)
-// branch with WordWrap=true and multiple words, triggering the
-// `if ws > 0 { wordSpacing = ws }` path (line 294-296) and the
-// `if wordSpacing != 0 { WriteString Tw / 0 Tw }` paths (lines 305-307, 314-316).
-func TestRenderTextObject_JustifyWordSpacing(t *testing.T) {
-	w := NewWriter()
-	c := NewContents(w)
-	pages := NewPages(w)
-	exp := &Exporter{fontMgr: nil}
-	exp.curPage = NewPage(w, pages, 595, 842)
-
+// TestRenderTextObject_JustifyPositionsWords checks that justified lines place
+// each word themselves: Tw has no effect on the 2-byte codes of embedded fonts.
+func TestRenderTextObject_JustifyPositionsWords(t *testing.T) {
 	b := &preview.PreparedBand{Top: 0, Height: 100}
-	// Wide object (200px) with two-line text, HorzAlign=3 (Justify), WordWrap=true.
-	// The first line has multiple words and is not the last line → word spacing fires.
 	obj := preview.PreparedObject{
-		Name:      "justify",
-		Kind:      preview.ObjectTypeText,
-		Left:      10, Top: 5, Width: 200, Height: 100,
-		Text:      "hello world this is justified text\nsecond line here",
-		Font:      style.Font{Name: "Arial", Size: 10},
-		HorzAlign: 3,   // Justify
-		WordWrap:  true,
+		Kind: preview.ObjectTypeText,
+		Left: 10, Top: 5, Width: 200, Height: 100, // 7.5 .. 157.5 pt
+		PaddingRight: 10, // right edge at 150 pt
+		Text:         "hello world this is justified text here\nend of story",
+		Font:         style.Font{Name: "Arial", Size: 10},
+		HorzAlign:    3,
+		WordWrap:     true,
 	}
-	exp.renderTextObject(c, b, obj)
-	out := c.buf.String()
-	if !strings.Contains(out, "BT") {
-		t.Error("expected BT in output")
-	}
-	// The Tw operator should appear for the non-last justified line.
-	if !strings.Contains(out, " Tw") {
-		t.Error("expected Tw word-spacing operator in justified output")
+	for _, embedded := range []bool{true, false} {
+		w := NewWriter()
+		c := NewContents(w)
+		exp := &Exporter{curPage: NewPage(w, NewPages(w), 595, 842)}
+		alias := "F1"
+		if embedded {
+			exp.fontMgr = NewPDFFontManager(w)
+			alias = exp.fontMgr.RegisterFont("Arial", false, false)
+		}
+		exp.renderTextObject(c, b, obj)
+
+		// Collect the x position of every text run per baseline.
+		xs := map[float64][]float64{}
+		var ys []float64
+		for _, line := range strings.Split(c.buf.String(), "\n") {
+			var x, y float64
+			if n, _ := fmt.Sscanf(line, "1 0 0 1 %f %f Tm", &x, &y); n != 2 {
+				continue
+			}
+			if xs[y] == nil {
+				ys = append(ys, y)
+			}
+			xs[y] = append(xs[y], x)
+		}
+		if len(ys) != 3 {
+			t.Fatalf("embedded=%v: want 3 lines in:\n%s", embedded, c.buf.String())
+		}
+		first := pdfWrapTextFn(obj.Text, 142.5, func(s string) float64 { return exp.measureText(alias, s, 10) }, true)[0]
+		words := strings.Fields(first.text)
+		runs := xs[ys[0]]
+		if len(runs) != len(words) {
+			t.Fatalf("embedded=%v: %d runs for words %q", embedded, len(runs), words)
+		}
+		end := runs[len(runs)-1] + exp.measureText(alias, words[len(words)-1], 10)
+		if math.Abs(end-150) > 0.5 {
+			t.Errorf("embedded=%v: justified line ends at %.2f, want 150", embedded, end)
+		}
+		// The last line of each paragraph stays left-aligned.
+		for _, y := range ys[1:] {
+			if len(xs[y]) != 1 {
+				t.Errorf("embedded=%v: last line of a paragraph was justified", embedded)
+			}
+		}
 	}
 }
 

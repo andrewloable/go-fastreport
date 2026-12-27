@@ -2,6 +2,10 @@
 package web
 
 import (
+	"bytes"
+	"io"
+	"log"
+	"mime"
 	"net/http"
 
 	"github.com/andrewloable/go-fastreport/export"
@@ -24,10 +28,7 @@ func HTMLHandler(pp *preview.PreparedPages, opts ...HTMLOption) http.Handler {
 		}
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "text/html; charset=utf-8", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
@@ -40,13 +41,7 @@ func PDFHandler(pp *preview.PreparedPages, filename string) http.Handler {
 		exp := pdf.NewExporter()
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "application/pdf")
-		if filename != "" {
-			w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
-		}
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "application/pdf", filename, nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
@@ -62,11 +57,33 @@ func ImageHandler(pp *preview.PreparedPages, opts ...ImageOption) http.Handler {
 		}
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "image/png")
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "image/png", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
+}
+
+// serve runs export into a buffer and sends the result, so that a failing export
+// never leaves a partial body behind a 200 status. A non-empty filename makes
+// the response an attachment.
+//
+// On failure no headers have been set yet and onError writes the reply. When it
+// is nil, the error is logged and the client gets a plain 500 without details.
+func serve(w http.ResponseWriter, r *http.Request, contentType, filename string,
+	onError func(http.ResponseWriter, *http.Request, error), export func(io.Writer) error) {
+	var buf bytes.Buffer
+	if err := export(&buf); err != nil {
+		if onError != nil {
+			onError(w, r, err)
+			return
+		}
+		log.Printf("web: report generation failed: %v", err)
+		http.Error(w, "report generation failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	if filename != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	}
+	_, _ = w.Write(buf.Bytes()) // fails only when the client is gone
 }
 
 // ── CORS middleware ───────────────────────────────────────────────────────────

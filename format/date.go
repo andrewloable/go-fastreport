@@ -195,8 +195,16 @@ func toTime(v any) (time.Time, bool) {
 		}
 		return *t, true
 	case string:
+		if parsed, err := time.Parse(time.RFC3339, t); err == nil {
+			// Convert to local time to match C# DateTime.Parse() behaviour.
+			// C# parses RFC3339 strings into DateTimeKind.Local, converting
+			// the value to the system's local timezone. Without this, dates
+			// near midnight with a different UTC offset (e.g. "23:00+03:00"
+			// on a UTC+8 system) would format as the previous calendar day.
+			return parsed.Local(), true
+		}
+		// These layouts carry no offset: the value is already local time.
 		layouts := []string{
-			time.RFC3339,
 			"2006-01-02T15:04:05",
 			"2006-01-02 15:04:05",
 			"2006-01-02",
@@ -204,13 +212,8 @@ func toTime(v any) (time.Time, bool) {
 			"02-01-2006",
 		}
 		for _, l := range layouts {
-			if parsed, err := time.Parse(l, t); err == nil {
-				// Convert to local time to match C# DateTime.Parse() behaviour.
-				// C# parses RFC3339 strings into DateTimeKind.Local, converting
-				// the value to the system's local timezone. Without this, dates
-				// near midnight with a different UTC offset (e.g. "23:00+03:00"
-				// on a UTC+8 system) would format as the previous calendar day.
-				return parsed.Local(), true
+			if parsed, err := time.ParseInLocation(l, t, time.Local); err == nil {
+				return parsed, true
 			}
 		}
 	}

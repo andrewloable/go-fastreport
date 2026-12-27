@@ -37,3 +37,18 @@ func TestNetDatePatterns(t *testing.T) {
 		t.Errorf("H:mm = %q, want 9:00", got)
 	}
 }
+
+func TestToTime_LocalZone(t *testing.T) {
+	defer func(l *time.Location) { time.Local = l }(time.Local)
+	time.Local = time.FixedZone("X", -5*3600)
+	for in, want := range map[string]string{
+		"2024-01-15":                "1/15/2024",
+		"2024-01-15T03:00:00":       "1/15/2024",
+		"2024-01-15T02:00:00+03:00": "1/14/2024", // an offset still converts to local
+		"2024-01-15T23:00:00+03:00": "1/15/2024",
+	} {
+		if got := NewDateFormat().FormatValue(in); got != want {
+			t.Errorf("%s = %s, want %s", in, got, want)
+		}
+	}
+}

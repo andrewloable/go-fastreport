@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/andrewloable/go-fastreport/data"
 )
 
 type ConnectionStringBuilder struct {
@@ -11,25 +13,7 @@ type ConnectionStringBuilder struct {
 }
 
 func NewConnectionStringBuilder(connectionString string) *ConnectionStringBuilder {
-	b := &ConnectionStringBuilder{vals: make(map[string]string)}
-	b.parse(connectionString)
-	return b
-}
-
-func (b *ConnectionStringBuilder) parse(cs string) {
-	for _, part := range strings.Split(cs, ";") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		idx := strings.IndexByte(part, '=')
-		if idx < 0 {
-			continue
-		}
-		key := strings.TrimSpace(part[:idx])
-		val := strings.TrimSpace(part[idx+1:])
-		b.vals[strings.ToLower(key)] = val
-	}
+	return &ConnectionStringBuilder{vals: data.ParseConnectionString(connectionString)}
 }
 
 func (b *ConnectionStringBuilder) get(key string) (string, bool) {

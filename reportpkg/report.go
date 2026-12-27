@@ -10,6 +10,7 @@ import (
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/script"
+	"github.com/andrewloable/go-fastreport/serial"
 	"github.com/andrewloable/go-fastreport/style"
 )
 
@@ -350,6 +351,9 @@ type Report struct {
 	// resolved file path and the current report, and returns the loaded base
 	// report or an error. When nil, the default file-system loader is used.
 	//
+	// A page that the inherited report changes is rebuilt from the FRX source of
+	// the base page, so changes made to that page in code are not seen.
+	//
 	// This is the Go equivalent of the C# Report.LoadBaseReport event
 	// (CustomLoadEventArgs.FileName / Report).
 	// C# ref: FastReport.Base/Report.cs line ~1065.
@@ -363,6 +367,22 @@ type Report struct {
 
 	// calcDS is the current-row data source set by SetCalcContext.
 	calcDS data.DataSource
+
+	// loadedSources holds the data sources that the last load created from the
+	// FRX; the others were registered by the application and survive a reload.
+	loadedSources map[data.DataSource]bool
+
+	// baseChain holds the absolute paths of the base reports being loaded, down
+	// to and including this one. It is used to detect inheritance cycles.
+	baseChain []string
+
+	// pageXML holds the FRX source of the loaded pages by page name. A report
+	// that inherits from this one applies its changes to it. Entries are never
+	// modified, because reports may share them.
+	pageXML map[string]*serial.Element
+
+	// loadWarnings is the result of LoadWarnings.
+	loadWarnings []string
 
 	// preparedPages holds the output from the last Prepare() call.
 	preparedPages *preview.PreparedPages
@@ -531,8 +551,9 @@ func (r *Report) Serialize(w report.Writer) error {
 	if r.Compressed {
 		w.WriteBool("Compressed", true)
 	}
-	if r.ConvertNulls {
-		w.WriteBool("ConvertNulls", true)
+	// The default is true, so only false is written.
+	if !r.ConvertNulls {
+		w.WriteBool("ConvertNulls", false)
 	}
 	if r.DoublePass {
 		w.WriteBool("DoublePass", true)
@@ -558,6 +579,14 @@ func (r *Report) Serialize(w report.Writer) error {
 	// ReportInfo fields — delegate to ReportInfo.Serialize.
 	// C# ref: ReportInfo.cs Serialize() method (~line 219).
 	r.Info.Serialize(w)
+	// Script text is element content, which report.Writer cannot express.
+	if r.ScriptText != "" {
+		if tw, ok := w.(interface{ WriteElementText(name, text string) error }); ok {
+			if err := tw.WriteElementText("ScriptText", r.ScriptText); err != nil {
+				return err
+			}
+		}
+	}
 	// Write Styles child element when the stylesheet has entries.
 	if r.styles.Len() > 0 {
 		if err := w.WriteObject(&stylesSerializer{r.styles}); err != nil {
@@ -790,11 +819,22 @@ func (r *Report) CompileScripts() {
 }
 
 // Clear resets all pages and report properties to defaults.
+// Callbacks and functions set by the application are kept.
 // Mirrors C# Report.Clear() (Report.cs line 1762–1766).
 func (r *Report) Clear() {
 	r.pages = nil
+	r.preparedPages = nil
+	r.CompiledScript = nil
 	r.Info.Clear()
-	r.dictionary = data.NewDictionary()
+	// Clear in place, as C# does, so that a Dictionary the caller holds stays valid.
+	if r.dictionary == nil {
+		r.dictionary = data.NewDictionary()
+	} else {
+		*r.dictionary = *data.NewDictionary()
+	}
+	r.loadedSources = nil
+	r.loadWarnings = nil
+	r.pageXML = nil
 	r.styles = style.NewStyleSheet()
 	r.ScriptText = ""
 	r.ScriptLanguage = ""
@@ -811,6 +851,11 @@ func (r *Report) Clear() {
 	r.aborted = false
 	r.isParameterChanged = false
 }
+
+// LoadWarnings lists the elements that the last load skipped because their type
+// is not supported (e.g. MsSqlDataConnection or plugin objects) or that failed
+// to deserialize. Each entry holds the element's type and Name.
+func (r *Report) LoadWarnings() []string { return r.loadWarnings }
 
 // GetParameterValue returns the value of the parameter identified by
 // complexName (dot-separated path for nested parameters).

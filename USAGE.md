@@ -166,6 +166,10 @@ Other loading entry points:
 | `reportpkg.FromFile(path)` | constructor returning `(*Report, error)` |
 | `reportpkg.FromReader(rd)` / `FromString(xml)` | same, from stream/string |
 
+Loading replaces the previous report: pages, styles, parameters, totals and
+script are cleared first, so set parameters after `Load`. Data sources and
+functions you registered yourself are kept.
+
 Introspection helpers useful when wiring a report you did not design:
 `r.DataSourceNames()`, `r.ParameterNames()`, `r.ObjectNames()`, `r.BandNames()`,
 `r.TextExpressions()`, `r.FindObject(name)`, `r.FindPage(name)`.
@@ -857,6 +861,7 @@ The test suite runs clean under `go test -race ./...`.
 | `data source: not initialized` | `Init()` not called | call `ds.Init()` after configuring the source |
 | `data source %q: …` from `Prepare` | source failed to initialise | check file path / JSON / SQL query |
 | Data band prints no rows | alias mismatch, or `RowCount() == 0` | compare `db.DataSourceAlias()` with `ds.Alias()` |
+| Objects or data missing after `Load`, no error | element type not supported, e.g. `MsSqlDataConnection` or plugin objects | print `r.LoadWarnings()`; register the data yourself |
 | Rows appear twice | data band added to both the page and a group | add only the group header to the page |
 | Only the first group renders | custom source missing `SetCurrentRowNo`/`Prior` | implement both |
 | `[TotalPages]` renders `0` | single-pass run | set `r.DoublePass = true` |

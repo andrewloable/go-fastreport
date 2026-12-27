@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
@@ -120,25 +121,72 @@ func (r *Report) LoadFrom(rd io.Reader) error {
 	return r.loadFromSerialReader(rdr, "")
 }
 
+// clearForLoad removes the previous report, as C# Report.Load does
+// (Report.cs:2059). Data sources registered by the application are kept, like
+// C# Dictionary.ReRegisterData (Dictionary.cs:461); they stay in front of the
+// loaded ones, so they win over an FRX data source with the same alias.
+func (r *Report) clearForLoad() {
+	var keep []data.DataSource
+	if r.dictionary != nil {
+		for _, ds := range r.dictionary.DataSources() {
+			if !r.loadedSources[ds] {
+				keep = append(keep, ds)
+			}
+		}
+	}
+	r.Clear()
+	for _, ds := range keep {
+		r.dictionary.AddDataSource(ds)
+	}
+}
+
 // loadFromSerialReader is the internal shared deserializer.
 // baseDir is the directory of the FRX file being loaded; it is used to resolve
 // the base-report path when the root element is <inherited>. Pass "" when
 // loading from an io.Reader without a known file path.
 func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error {
+	r.clearForLoad()
+	registered := len(r.dictionary.DataSources())
+	defer func() {
+		r.loadedSources = make(map[data.DataSource]bool)
+		for i, ds := range r.dictionary.DataSources() {
+			if i >= registered {
+				r.loadedSources[ds] = true
+			}
+		}
+		r.loadWarnings = append(r.loadWarnings, rdr.Warnings()...)
+	}()
+
 	// Read the root element — may be "Report" or "inherited".
 	typeName, ok := rdr.ReadObjectHeader()
 	if !ok {
 		return fmt.Errorf("report.LoadFrom: empty or invalid FRX document")
 	}
 
+	var err error
 	switch typeName {
 	case "Report":
-		return r.deserializeReportBody(rdr, baseDir)
+		err = r.deserializeReportBody(rdr, baseDir)
 	case "inherited":
-		return r.loadInherited(rdr, baseDir)
+		err = r.loadInherited(rdr, baseDir)
 	default:
 		return fmt.Errorf("report.LoadFrom: expected root element 'Report' or 'inherited', got %q", typeName)
 	}
+	if err != nil {
+		return err
+	}
+	// NextChild cannot report malformed XML itself, so check it here.
+	if rdr.Err() != nil {
+		return fmt.Errorf("report.LoadFrom: %w", rdr.Err())
+	}
+	return nil
+}
+
+// skipUnknown skips the current element, whose type is not supported, and
+// records it for Report.LoadWarnings.
+func skipUnknown(rdr *serial.Reader) {
+	rdr.AddWarning("unsupported type, skipped")
+	_ = rdr.SkipElement()
 }
 
 // deserializeReportBody reads the attributes and child elements of a <Report>
@@ -159,7 +207,7 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 		}
 		switch childType {
 		case "ReportPage":
-			pg, err := deserializePage(rdr)
+			pg, err := r.loadPage(rdr, rdr.ReadElement())
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize page: %w", err)
@@ -179,7 +227,7 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 			r.ScriptText = rdr.ReadInnerText()
 		default:
 			// Unknown top-level child — skip.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -223,11 +271,20 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		}
 		base = loaded
 	} else {
+		absPath, err := filepath.Abs(basePath)
+		if err != nil {
+			return fmt.Errorf("report.LoadFrom: base report %q: %w", basePath, err)
+		}
+		if slices.Contains(r.baseChain, absPath) {
+			return fmt.Errorf("report.LoadFrom: base report %q inherits from itself", basePath)
+		}
 		base = NewReport()
+		base.baseChain = append(slices.Clone(r.baseChain), absPath)
 		if err := base.Load(basePath); err != nil {
 			return fmt.Errorf("report.LoadFrom: load base report %q: %w", basePath, err)
 		}
 	}
+	r.loadWarnings = append(r.loadWarnings, base.LoadWarnings()...)
 
 	// Deserialize the inherited file's child elements (pages, dictionary, etc.)
 	for {
@@ -238,14 +295,25 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		switch childType {
 		case "inherited":
 			// An <inherited Name="PageName"> child represents an overlay of a base page.
-			pg, err := deserializeInheritedPage(rdr)
+			// Apply it to the source of the base page. A base built in code has no
+			// source: then only the new bands are read and ApplyBase adds the rest.
+			var pg *ReportPage
+			var err error
+			if basePage := base.pageXML[rdr.ReadStr("Name", "")]; basePage != nil {
+				pg, err = r.loadPage(rdr, mergeInheritedPage(basePage, rdr.ReadElement(), rdr))
+				if pg != nil {
+					pg.SetInherited(true)
+				}
+			} else {
+				pg, err = deserializeInheritedPage(rdr)
+			}
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize inherited page: %w", err)
 			}
 			r.AddPage(pg)
 		case "ReportPage":
-			pg, err := deserializePage(rdr)
+			pg, err := r.loadPage(rdr, rdr.ReadElement())
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize page: %w", err)
@@ -259,14 +327,26 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 			deserializeStyles(rdr, r.Styles())
 		case "Dictionary":
 			deserializeDictionary(rdr, r.Dictionary(), baseDir)
+		case "ScriptText":
+			r.ScriptText = rdr.ReadInnerText()
 		default:
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
+	r.CompileScripts()
 
 	// Merge base report into this (child) report.
 	r.ApplyBase(base)
+	// C# loads the base first and then sets the attributes that the child has.
+	r.ConvertNulls = rdr.ReadBool("ConvertNulls", base.ConvertNulls)
+	r.DoublePass = rdr.ReadBool("DoublePass", base.DoublePass)
+	// Keep the source of the base pages for a report that inherits from this one.
+	for name, el := range base.pageXML {
+		if r.pageXML[name] == nil {
+			r.keepPageXML(name, el)
+		}
+	}
 	return nil
 }
 
@@ -294,7 +374,7 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 		}
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
@@ -307,6 +387,23 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 		pg.AddBandByTypeName(childType, obj)
 	}
 	return pg, nil
+}
+
+// loadPage deserializes the page el, read from rdr, and keeps its source.
+func (r *Report) loadPage(rdr *serial.Reader, el *serial.Element) (*ReportPage, error) {
+	pg, err := deserializePage(rdr.ElementReader(el))
+	if err != nil {
+		return nil, err
+	}
+	r.keepPageXML(pg.Name(), el)
+	return pg, nil
+}
+
+func (r *Report) keepPageXML(name string, el *serial.Element) {
+	if r.pageXML == nil {
+		r.pageXML = make(map[string]*serial.Element)
+	}
+	r.pageXML[name] = el
 }
 
 // deserializePage deserializes a ReportPage from the current reader position.
@@ -325,7 +422,7 @@ func deserializePage(rdr *serial.Reader) (*ReportPage, error) {
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
 			// Unknown type — skip.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
@@ -370,11 +467,13 @@ func deserializeChildren(rdr *serial.Reader, parent report.Base) {
 		}
 		child, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
-		_ = child.Deserialize(rdr)
+		if err := child.Deserialize(rdr); err != nil {
+			rdr.AddWarning(err.Error())
+		}
 		deserializeChildren(rdr, child)
 		_ = rdr.FinishChild()
 
@@ -421,7 +520,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 			}
 			dict.AddAggregateTotal(at)
 		case "JsonDataConnection":
-			conn, sources := deserializeJsonConnection(rdr)
+			conn, sources := deserializeJsonConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
@@ -433,7 +532,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 				dict.AddDataSource(ds)
 			}
 		case "XmlDataConnection":
-			conn, sources := deserializeXmlConnection(rdr)
+			conn, sources := deserializeXmlConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
@@ -453,15 +552,31 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 			}
 		default:
 			// Unknown children are skipped.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
 }
 
+// isURL reports whether s is an http(s) address rather than a file path.
+func isURL(s string) bool {
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// resolveDataPath makes a relative data file path relative to baseDir, the
+// directory of the FRX file. URLs and absolute paths are returned unchanged.
+func resolveDataPath(path, baseDir string) string {
+	if path == "" || baseDir == "" || filepath.IsAbs(path) || isURL(path) {
+		return path
+	}
+	return filepath.Join(baseDir, path)
+}
+
 // deserializeJsonConnection reads a <JsonDataConnection> element and returns
-// the connection stub plus any nested data sources it exposes.
-func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []data.DataSource) {
+// the connection stub plus any nested data sources it exposes. baseDir is the
+// FRX directory, used to resolve a relative file path.
+func deserializeJsonConnection(rdr *serial.Reader, baseDir string) (*data.DataConnectionBase, []data.DataSource) {
 	name := rdr.ReadStr("Name", "JsonConnection")
 	connStr := rdr.ReadStr("ConnectionString", "")
 	enabled := rdr.ReadBool("Enabled", true)
@@ -471,8 +586,6 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 	conn.SetEnabled(enabled)
 	conn.ConnectionString = connStr
 
-	// The connection string for JsonDataConnection contains the file path.
-	filePath := connStr
 
 	var sources []data.DataSource
 	for {
@@ -481,10 +594,10 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 			break
 		}
 		if ct == "TableDataSource" {
-			ds := deserializeJsonTableDataSource(rdr, filePath)
+			ds := deserializeJsonTableDataSource(rdr, connStr, baseDir)
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -492,8 +605,10 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 }
 
 // deserializeJsonTableDataSource reads a <TableDataSource> nested inside a
-// JsonDataConnection and returns a JSONDataSource configured with the file path.
-func deserializeJsonTableDataSource(rdr *serial.Reader, filePath string) data.DataSource {
+// JsonDataConnection and returns a JSONDataSource configured from the
+// connection string: a plain file path, or a key list whose Json value is
+// inline JSON, a URL (C# JsonDataSourceConnection.InitConnection) or a file path.
+func deserializeJsonTableDataSource(rdr *serial.Reader, connStr, baseDir string) data.DataSource {
 	name := rdr.ReadStr("Name", "")
 	alias := rdr.ReadStr("Alias", name)
 	rootPath := rdr.ReadStr("TableName", "")
@@ -507,7 +622,18 @@ func deserializeJsonTableDataSource(rdr *serial.Reader, filePath string) data.Da
 	}
 	ds := jsondata.New(name)
 	ds.SetAlias(alias)
-	ds.SetFilePath(filePath)
+	source := connStr
+	if strings.Contains(connStr, "=") && !isURL(connStr) {
+		cs := jsondata.NewConnectionStringBuilder(connStr)
+		source = strings.TrimSpace(cs.Json())
+		ds.SimpleStructure = cs.SimpleStructure()
+		ds.SetHTTPHeaders(cs.Headers())
+	}
+	if isURL(source) || strings.HasPrefix(source, "{") || strings.HasPrefix(source, "[") {
+		ds.SetJSON(source)
+	} else {
+		ds.SetFilePath(resolveDataPath(source, baseDir))
+	}
 	ds.SetRootPath(rootPath)
 	return ds
 }
@@ -564,22 +690,19 @@ func deserializeCsvConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 			if storeData && tableDataB64 != "" {
 				if ds := parseCsvInlineDataSet(dsName, alias, csvFileName, tableDataB64); ds != nil {
 					sources = append(sources, ds)
+					_ = rdr.FinishChild()
 					continue
 				}
 			}
 
 			// Fall back to file-based CSV.
 			// csvFileName is relative to the FRX directory when baseDir is set.
-			filePath := csvFileName
-			if filePath != "" && baseDir != "" && !filepath.IsAbs(filePath) {
-				filePath = filepath.Join(baseDir, filePath)
-			}
 			ds := csvdata.New(dsName)
 			ds.SetAlias(alias)
-			ds.SetFilePath(filePath)
+			ds.SetFilePath(resolveDataPath(csvFileName, baseDir))
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -707,8 +830,10 @@ func parseCsvInlineDataSet(dsName, alias, tableName, tableDataB64 string) data.D
 	return bs
 }
 
-// deserializeXmlConnection reads an <XmlDataConnection> element.
-func deserializeXmlConnection(rdr *serial.Reader) (*data.DataConnectionBase, []data.DataSource) {
+// deserializeXmlConnection reads an <XmlDataConnection> element. Its connection
+// string is a plain file path or a key list with an XmlFile value. baseDir is
+// the FRX directory, used to resolve a relative path.
+func deserializeXmlConnection(rdr *serial.Reader, baseDir string) (*data.DataConnectionBase, []data.DataSource) {
 	name := rdr.ReadStr("Name", "XmlConnection")
 	connStr := rdr.ReadStr("ConnectionString", "")
 	enabled := rdr.ReadBool("Enabled", true)
@@ -719,6 +844,10 @@ func deserializeXmlConnection(rdr *serial.Reader) (*data.DataConnectionBase, []d
 	conn.ConnectionString = connStr
 
 	filePath := connStr
+	if strings.Contains(connStr, "=") && !isURL(connStr) {
+		filePath = xmldata.NewConnectionStringBuilder(connStr).XmlFile()
+	}
+	filePath = resolveDataPath(filePath, baseDir)
 
 	var sources []data.DataSource
 	for {
@@ -744,7 +873,7 @@ func deserializeXmlConnection(rdr *serial.Reader) (*data.DataConnectionBase, []d
 			ds.SetRootPath(xPath)
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -839,7 +968,7 @@ func deserializeParameter(rdr *serial.Reader) *data.Parameter {
 			child := deserializeParameter(rdr)
 			p.AddParameter(child)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -930,7 +1059,7 @@ func deserializeStyles(rdr *serial.Reader, ss *style.StyleSheet) {
 				ss.Add(entry)
 			}
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}

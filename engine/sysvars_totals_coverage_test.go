@@ -489,17 +489,17 @@ func TestEndKeep_SyncsTotalToDictionary(t *testing.T) {
 	e := New(r)
 	e.initTotals()
 	e.StartKeep()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	e.EndKeep()
 	if got := dict.FindTotal("KT").Value; got != 1 {
 		t.Errorf("total after EndKeep = %v, want 1", got)
 	}
 
 	e.StartKeep()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	e = New(r)
 	e.initTotals()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	if got := dict.FindTotal("KT").Value; got != 1 {
 		t.Errorf("total in next run = %v, want 1", got)
 	}

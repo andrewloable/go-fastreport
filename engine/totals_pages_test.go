@@ -217,3 +217,30 @@ func TestTotals_RowPrintsTotalOfPreviousRows(t *testing.T) {
 	f.db.AddChild(totalText("RowText"))
 	f.expect(t, "RowText", "1:0 1:1 1:2")
 }
+
+// Hidden rows only count with IncludeInvisibleRows.
+func TestTotals_InvisibleRows(t *testing.T) {
+	hideRow2 := func(db *band.DataBand) { db.SetVisibleExpression("[Numbers.Value] != 2") }
+	hideBand := func(db *band.DataBand) { db.SetVisible(false) }
+	for _, tc := range []struct {
+		name    string
+		hide    func(*band.DataBand)
+		include bool
+		want    string
+	}{
+		{"row excluded", hideRow2, false, "1:4"},
+		{"row included", hideRow2, true, "1:6"},
+		{"band excluded", hideBand, false, "1:0"},
+		{"band included", hideBand, true, "1:6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTotalsFixture(3, 20, "PF")
+			f.addPageFooter()
+			f.at.TotalType = data.TotalTypeSum
+			f.at.Expression = "[Numbers.Value]"
+			f.at.IncludeInvisibleRows = tc.include
+			tc.hide(f.db)
+			f.expect(t, "PFText", tc.want)
+		})
+	}
+}

@@ -146,7 +146,8 @@ func (e *ReportEngine) resetGroupTotals() {
 // accumulate (grand-total behaviour).
 //
 // C# ref: TotalCollection.ProcessBand → if (total.Evaluator == band) total.AddValue()
-func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
+// The row of an invisible band only counts for totals with IncludeInvisibleRows.
+func (e *ReportEngine) accumulateTotalsForBand(bandName string, visible bool) {
 	if e.report == nil || len(e.aggregateTotals) == 0 {
 		return
 	}
@@ -154,6 +155,9 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 	for _, at := range e.aggregateTotals {
 		// Skip if Evaluator is set and doesn't match the current band.
 		if at.Evaluator != "" && !strings.EqualFold(at.Evaluator, bandName) {
+			continue
+		}
+		if !visible && !at.IncludeInvisibleRows {
 			continue
 		}
 
@@ -207,10 +211,20 @@ func (e *ReportEngine) processTotals(b *band.BandBase, visible bool) {
 	if b == nil {
 		return
 	}
-	if visible && b.FlagIsDataBand {
-		e.accumulateTotalsForBand(b.Name())
+	if b.FlagIsDataBand {
+		e.accumulateTotalsForBand(b.Name(), visible)
 	}
 	e.resetTotalsForBand(b.Name(), b.Repeated())
+}
+
+// countsHiddenRows reports whether a total counts the rows of db while hidden.
+func (e *ReportEngine) countsHiddenRows(db *band.DataBand) bool {
+	for _, at := range e.aggregateTotals {
+		if at.IncludeInvisibleRows && (at.Evaluator == "" || strings.EqualFold(at.Evaluator, db.Name())) {
+			return true
+		}
+	}
+	return false
 }
 
 // endKeepTotals merges the values collected while keeping into the totals and

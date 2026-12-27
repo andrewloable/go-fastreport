@@ -6,6 +6,7 @@ package xlsx
 import (
 	"bytes"
 	"fmt"
+	"image/color"
 	"io"
 	"math"
 	"sort"
@@ -57,11 +58,17 @@ type styleKey struct {
 	bold, italic, underline bool
 	fontSize                float32
 	fontName                string
-	fontColorARGB           string
-	fillColorARGB           string
+	fontColor               string
+	fillColor               string // empty: no fill
 	horzAlign               int
 	vertAlign               int
-	borderTop, borderRight, borderBottom, borderLeft bool
+	borders                 [4]borderKey // indexed by style.BorderSide
+}
+
+// borderKey describes one side of a cell border. Its zero value is a hidden side.
+type borderKey struct {
+	color string
+	style int // excelize border style index
 }
 
 // NewExporter creates an Exporter with sensible defaults.
@@ -248,14 +255,22 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 		underline:     font.Style&style.FontStyleUnderline != 0,
 		fontSize:      font.Size,
 		fontName:      font.Name,
-		fontColorARGB: rgbaToARGB(tc.A, tc.R, tc.G, tc.B),
-		fillColorARGB: rgbaToARGB(fc.A, fc.R, fc.G, fc.B),
+		fontColor:     rgbHex(tc),
 		horzAlign:     obj.HorzAlign,
 		vertAlign:     obj.VertAlign,
-		borderTop:     obj.Border.VisibleLines&style.BorderLinesTop != 0,
-		borderRight:   obj.Border.VisibleLines&style.BorderLinesRight != 0,
-		borderBottom:  obj.Border.VisibleLines&style.BorderLinesBottom != 0,
-		borderLeft:    obj.Border.VisibleLines&style.BorderLinesLeft != 0,
+	}
+	if fc.A > 0 {
+		key.fillColor = rgbHex(fc)
+	}
+	for side, flag := range map[style.BorderSide]style.BorderLines{
+		style.BorderLeft:   style.BorderLinesLeft,
+		style.BorderTop:    style.BorderLinesTop,
+		style.BorderRight:  style.BorderLinesRight,
+		style.BorderBottom: style.BorderLinesBottom,
+	} {
+		if obj.Border.VisibleLines&flag != 0 {
+			key.borders[side] = cellBorder(obj.Border.Lines[side])
+		}
 	}
 
 	if id, ok := e.styleCache[key]; ok {
@@ -270,7 +285,7 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 		Italic: key.italic,
 		Size:   float64(font.Size),
 		Family: font.Name,
-		Color:  key.fontColorARGB,
+		Color:  key.fontColor,
 	}
 	if key.underline {
 		xFont.Underline = "single"
@@ -278,11 +293,11 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 	s.Font = xFont
 
 	// Fill (solid fill when alpha > 0).
-	if fc.A > 0 {
+	if key.fillColor != "" {
 		s.Fill = excelize.Fill{
 			Type:    "pattern",
 			Pattern: 1,
-			Color:   []string{key.fillColorARGB},
+			Color:   []string{key.fillColor},
 		}
 	}
 
@@ -309,21 +324,10 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 	s.Alignment = align
 
 	// Borders.
-	if key.borderTop || key.borderRight || key.borderBottom || key.borderLeft {
-		var borders []excelize.Border
-		if key.borderTop {
-			borders = append(borders, excelize.Border{Type: "top", Color: "000000", Style: 1})
+	for side, name := range [4]string{"left", "top", "right", "bottom"} {
+		if b := key.borders[side]; b != (borderKey{}) {
+			s.Border = append(s.Border, excelize.Border{Type: name, Color: b.color, Style: b.style})
 		}
-		if key.borderRight {
-			borders = append(borders, excelize.Border{Type: "right", Color: "000000", Style: 1})
-		}
-		if key.borderBottom {
-			borders = append(borders, excelize.Border{Type: "bottom", Color: "000000", Style: 1})
-		}
-		if key.borderLeft {
-			borders = append(borders, excelize.Border{Type: "left", Color: "000000", Style: 1})
-		}
-		s.Border = borders
 	}
 
 	id, err := e.f.NewStyle(s)
@@ -334,10 +338,24 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 	return id, nil
 }
 
-// rgbaToARGB converts RGBA components to an ARGB hex string (no leading #)
-// suitable for excelize colour values.
-func rgbaToARGB(a, r, g, b uint8) string {
-	return fmt.Sprintf("%02X%02X%02X%02X", a, r, g, b)
+// cellBorder converts a visible border line. A missing line is thin and black.
+func cellBorder(l *style.BorderLine) borderKey {
+	if l == nil {
+		return borderKey{color: "000000", style: 1}
+	}
+	k := borderKey{color: rgbHex(l.Color), style: 1} // thin
+	switch {
+	case l.Width > 2:
+		k.style = 5 // thick
+	case l.Width > 1:
+		k.style = 2 // medium
+	}
+	return k
+}
+
+// rgbHex returns c as RRGGBB, the form excelize expects: it adds the alpha itself.
+func rgbHex(c color.RGBA) string {
+	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
 // estimateCharWidth returns an estimated Excel column width (in character units)

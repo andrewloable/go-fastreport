@@ -80,7 +80,7 @@ func TestPDFExporter_CheckBox_Unchecked(t *testing.T) {
 	}
 }
 
-// ── renderRectObject (Line/Shape) ─────────────────────────────────────────────
+// ── renderLineObject, renderShapeObject ─────────────────────────────────────────────
 
 func TestPDFExporter_Shape_WithFill(t *testing.T) {
 	pp := pageWithObjects([]preview.PreparedObject{
@@ -98,7 +98,7 @@ func TestPDFExporter_Shape_WithFill(t *testing.T) {
 }
 
 func TestPDFExporter_Line_NoBorder(t *testing.T) {
-	// Line with VisibleLines=None → renderRectObject draws a fallback outline.
+	// Line with VisibleLines=None still draws a line.
 	pp := pageWithObjects([]preview.PreparedObject{
 		{
 			Name: "line",

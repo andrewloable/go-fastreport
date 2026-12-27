@@ -289,8 +289,20 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		fontAlias = pdfFontAlias(font.Name, bold, italic)
 	}
 
-	// Text color.
+	// Rotated text is laid out in a box centred on the origin, which the cm
+	// operator below turns clockwise around the object's centre. 90° and 270°
+	// lay out along the object's height.
 	tc := obj.TextColor
+	open := "q " + e.pdfFillColorOp(tc)
+	if angle := ((obj.Angle % 360) + 360) % 360; angle != 0 {
+		sin, cos := math.Sincos(float64(angle) * math.Pi / 180)
+		open += fmt.Sprintf(" %.6f %.6f %.6f %.6f %.4f %.4f cm",
+			cos, -sin, sin, cos, xPt+wPt/2, yPt+hPt/2)
+		if angle == 90 || angle == 270 {
+			wPt, hPt = hPt, wPt
+		}
+		xPt, yPt = -wPt/2, -hPt/2
+	}
 
 	// Line height: 1.2× font size (in points).
 	fontPt := float64(font.Size)
@@ -335,11 +347,15 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 
 	// Write PDF text block.
 	// Use Tm (text matrix) for absolute line positioning to avoid Td accumulation.
-	c.WriteString(fmt.Sprintf("q %s\n", e.pdfFillColorOp(tc)))
-	c.WriteString("BT\n")
+	c.WriteString(open + "\nBT\n")
 	c.WriteString(fmt.Sprintf("/%s %.2f Tf\n", fontAlias, fontPt))
 
 	isEmbedded := strings.HasPrefix(fontAlias, "EF")
+
+	// Underline and strikeout are drawn after ET: paths are not allowed inside
+	// a text object.
+	type rule struct{ x, y, w float64 }
+	var rules []rule
 
 	for i, line := range lines {
 		lineY := startY - float64(i)*lineHeight
@@ -385,8 +401,21 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		if wordSpacing != 0 {
 			c.WriteString("0 Tw\n")
 		}
+
+		if lineW > 0 {
+			if font.Style&style.FontStyleUnderline != 0 {
+				rules = append(rules, rule{lineX, lineY - 0.1*fontPt, lineW})
+			}
+			if font.Style&style.FontStyleStrikeout != 0 {
+				rules = append(rules, rule{lineX, lineY + 0.3*fontPt, lineW})
+			}
+		}
 	}
-	c.WriteString("ET\nQ\n")
+	c.WriteString("ET\n")
+	for _, r := range rules {
+		e.pdfFillRect(c, r.x, r.y, r.w, 0.05*fontPt, tc)
+	}
+	c.WriteString("Q\n")
 }
 
 // pdfWrapText splits text into lines that fit within maxWidth (in points),

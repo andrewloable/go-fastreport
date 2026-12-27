@@ -21,8 +21,12 @@ func firstContent(t *testing.T, out string) string {
 	if !ok {
 		t.Fatal("unterminated stream in PDF")
 	}
-	if q, Q := strings.Count(" "+strings.ReplaceAll(content, "\n", " ")+" ", " q "), strings.Count(" "+strings.ReplaceAll(content, "\n", " ")+" ", " Q "); q != Q {
-		t.Errorf("unbalanced q/Q: %d/%d in\n%s", q, Q, content)
+	count := map[string]int{}
+	for _, tok := range strings.Fields(content) {
+		count[tok]++
+	}
+	if count["q"] != count["Q"] {
+		t.Errorf("unbalanced q/Q: %d/%d in\n%s", count["q"], count["Q"], content)
 	}
 	return content
 }
@@ -129,6 +133,62 @@ func TestPDFExporter_RoundRect_Radius(t *testing.T) {
 		})
 		if !strings.Contains(got, want) {
 			t.Errorf("curve %v: want %q in:\n%s", curve, want, got)
+		}
+	}
+}
+
+func TestPDFExporter_Text_Rotation(t *testing.T) {
+	base := preview.PreparedObject{
+		Kind: preview.ObjectTypeText, Text: "Rotated", WordWrap: true,
+		Font: style.Font{Name: "Arial", Size: 10}, TextColor: color.RGBA{A: 255},
+		Left: 40, Top: 40, Width: 40, Height: 120, // centre 60,100 px = 45, 556.5 pt
+	}
+	for angle, want := range map[int]string{
+		90:  "0.000000 -1.000000 1.000000 0.000000 45.0000 556.5000 cm",
+		180: "-1.000000 -0.000000 0.000000 -1.000000 45.0000 556.5000 cm",
+		270: "-0.000000 1.000000 -1.000000 -0.000000 45.0000 556.5000 cm",
+		-90: "-0.000000 1.000000 -1.000000 -0.000000 45.0000 556.5000 cm",
+		45:  "0.707107 -0.707107 0.707107 0.707107 45.0000 556.5000 cm",
+	} {
+		obj := base
+		obj.Angle = angle
+		if got := objectContent(t, obj); !strings.Contains(got, want) {
+			t.Errorf("angle %d: want %q in:\n%s", angle, want, got)
+		}
+	}
+	// 90 and 270 lay the text out along the object's height: this text fits on
+	// one line of 120px but not of 40px.
+	obj := base
+	obj.Text = "one two three"
+	if n := strings.Count(objectContent(t, obj), "Tj"); n < 2 {
+		t.Fatalf("unrotated text should wrap, got %d lines", n)
+	}
+	obj.Angle = 90
+	if got := objectContent(t, obj); strings.Count(got, "Tj") != 1 {
+		t.Errorf("rotated text should be one line:\n%s", got)
+	}
+	if got := objectContent(t, base); strings.Contains(got, " cm") {
+		t.Errorf("unrotated text has a cm:\n%s", got)
+	}
+}
+
+func TestPDFExporter_Text_UnderlineStrikeout(t *testing.T) {
+	for st, want := range map[style.FontStyle]int{
+		0:                        0,
+		style.FontStyleUnderline: 2,
+		style.FontStyleStrikeout: 2,
+		style.FontStyleUnderline | style.FontStyleStrikeout: 4,
+	} {
+		got := objectContent(t, preview.PreparedObject{
+			Kind: preview.ObjectTypeText, Text: "first\nsecond",
+			Font: style.Font{Name: "Arial", Size: 20, Style: st}, TextColor: color.RGBA{R: 255, A: 255},
+			Left: 40, Top: 40, Width: 200, Height: 100,
+		})
+		if n := strings.Count(got, " re f"); n != want {
+			t.Errorf("style %v: %d rects, want %d in:\n%s", st, n, want, got)
+		}
+		if n := strings.Count(got, " 1.00 re f"); n != want { // 20pt × 0.05
+			t.Errorf("style %v: %d rects of 1pt, want %d in:\n%s", st, n, want, got)
 		}
 	}
 }

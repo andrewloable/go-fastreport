@@ -7,6 +7,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"slices"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/html"
@@ -97,6 +98,8 @@ type CORSConfig struct {
 	// AllowedHeaders is the list of allowed request headers.
 	AllowedHeaders []string
 	// AllowCredentials sets the Access-Control-Allow-Credentials header.
+	// It has no effect when AllowedOrigins contains "*": list the trusted
+	// origins instead.
 	AllowCredentials bool
 	// MaxAge is the preflight cache duration in seconds (0 = no header).
 	MaxAge int
@@ -120,14 +123,13 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 		cfg.AllowedMethods = []string{"GET", "OPTIONS"}
 	}
 
+	wildcard := slices.Contains(cfg.AllowedOrigins, "*")
 	allowOriginFor := func(origin string) string {
-		if len(cfg.AllowedOrigins) == 0 {
-			return ""
+		if wildcard {
+			return "*"
 		}
-		for _, o := range cfg.AllowedOrigins {
-			if o == "*" || o == origin {
-				return o
-			}
+		if slices.Contains(cfg.AllowedOrigins, origin) {
+			return origin
 		}
 		return ""
 	}
@@ -144,6 +146,11 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !wildcard && len(cfg.AllowedOrigins) > 0 {
+			// The response depends on the Origin header, also when that is
+			// missing or not allowed: caches must keep the variants apart.
+			w.Header().Add("Vary", "Origin")
+		}
 		origin := r.Header.Get("Origin")
 		allowed := allowOriginFor(origin)
 		if allowed == "" && origin != "" {
@@ -162,7 +169,7 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 		if len(cfg.AllowedHeaders) > 0 {
 			w.Header().Set("Access-Control-Allow-Headers", joinStr(cfg.AllowedHeaders, ", "))
 		}
-		if cfg.AllowCredentials {
+		if cfg.AllowCredentials && !wildcard {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 		if cfg.MaxAge > 0 {

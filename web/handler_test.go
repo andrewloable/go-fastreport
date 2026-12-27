@@ -433,7 +433,7 @@ func TestWithCORS_EmptyAllowedMethods_DefaultsApplied(t *testing.T) {
 
 func TestWithCORS_AllowCredentials_SetsHeader(t *testing.T) {
 	cfg := web.CORSConfig{
-		AllowedOrigins:   []string{"*"},
+		AllowedOrigins:   []string{"http://example.com"},
 		AllowedMethods:   []string{"GET"},
 		AllowCredentials: true,
 	}

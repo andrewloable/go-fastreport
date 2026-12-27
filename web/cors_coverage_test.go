@@ -62,7 +62,7 @@ func TestWithCORS_EmptyAllowedHeaders_Slice_SkipsHeaderSetting(t *testing.T) {
 func TestWithCORS_MaxAge_WithCredentials_NoHeaders(t *testing.T) {
 	// MaxAge > 0 + AllowCredentials + no AllowedHeaders — covers multiple branches.
 	cfg := web.CORSConfig{
-		AllowedOrigins:   []string{"*"},
+		AllowedOrigins:   []string{"http://example.com"},
 		AllowedMethods:   []string{"GET", "POST"},
 		AllowedHeaders:   nil,
 		AllowCredentials: true,

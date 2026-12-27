@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/andrewloable/go-fastreport/style"
 )
@@ -82,6 +83,43 @@ func HTMLString(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// SafeURL returns the URL value for use as a link target, or "" when its scheme
+// could run script (javascript:, data:, vbscript: ...). Only relative URLs and
+// the schemes http, https, mailto, tel, ftp and file are allowed.
+//
+// Like a browser (WHATWG URL parsing), it first drops tabs and newlines anywhere
+// in value and control characters and spaces around it, so they cannot hide the
+// scheme. The result still has to be escaped for HTML or XML.
+//
+// This deliberately differs from C#, which writes hyperlink values unchecked.
+func SafeURL(value string) string {
+	value = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(value)
+	value = strings.TrimFunc(value, func(r rune) bool { return r <= ' ' })
+	i := strings.IndexAny(value, ":/?#")
+	if i < 0 || value[i] != ':' {
+		return value // relative URL
+	}
+	switch strings.ToLower(value[:i]) {
+	case "http", "https", "mailto", "tel", "ftp", "file":
+		return value
+	}
+	return ""
+}
+
+// CSSFontName returns name with only the characters that are harmless in a CSS
+// font-family value, in a <style> element as well as in a style="..." attribute:
+// letters, marks and digits of any script, and " ,-_.". '&' has to go too, because
+// browsers decode entities such as &#59; inside attributes. C# writes the name
+// unchecked.
+func CSSFontName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.L, unicode.M, unicode.N) || strings.ContainsRune(" ,-_.", r) {
+			return r
+		}
+		return -1
+	}, name)
 }
 
 // XMLString escapes s for safe inclusion in XML text content.

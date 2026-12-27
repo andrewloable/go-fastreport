@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"time"
 
@@ -37,7 +38,7 @@ type HandlerOptions struct {
 	CustomHeaders map[string]string
 
 	// ErrorHandler is called instead of http.Error when export fails.
-	// If nil, the default behaviour (500 + error message) is used.
+	// If nil, the error is logged and the client gets a 500 without details.
 	ErrorHandler func(w http.ResponseWriter, r *http.Request, err error)
 
 	// Disposition controls the Content-Disposition header for file downloads.
@@ -95,13 +96,6 @@ func NewHandler(pp *preview.PreparedPages, format ExportFormat, opts HandlerOpti
 
 // buildCoreHandler constructs the format-specific inner handler.
 func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *HandlerOptions) http.Handler {
-	errHandler := opts.ErrorHandler
-	if errHandler == nil {
-		errHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
-	}
-
 	switch format {
 	case FormatHTML:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,22 +104,16 @@ func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *Hand
 				o(exp)
 			}
 			applyQueryPageRange(&exp.ExportBase, r)
-			applyDisposition(w, opts.Disposition, opts.Filename, "report.html")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := exp.Export(pp, w); err != nil {
-				errHandler(w, r, err)
-			}
+			serve(w, r, "text/html; charset=utf-8", attachmentName(opts, "report.html"), opts.ErrorHandler,
+				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 
 	case FormatPDF:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			exp := pdf.NewExporter()
 			applyQueryPageRange(&exp.ExportBase, r)
-			w.Header().Set("Content-Type", "application/pdf")
-			applyDisposition(w, opts.Disposition, opts.Filename, "report.pdf")
-			if err := exp.Export(pp, w); err != nil {
-				errHandler(w, r, err)
-			}
+			serve(w, r, "application/pdf", attachmentName(opts, "report.pdf"), opts.ErrorHandler,
+				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 
 	case FormatImage:
@@ -135,11 +123,8 @@ func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *Hand
 				o(exp)
 			}
 			applyQueryPageRange(&exp.ExportBase, r)
-			w.Header().Set("Content-Type", "image/png")
-			applyDisposition(w, opts.Disposition, opts.Filename, "report.png")
-			if err := exp.Export(pp, w); err != nil {
-				errHandler(w, r, err)
-			}
+			serve(w, r, "image/png", attachmentName(opts, "report.png"), opts.ErrorHandler,
+				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 
 	default:
@@ -149,18 +134,17 @@ func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *Hand
 	}
 }
 
-// applyDisposition sets a Content-Disposition header when the disposition is
-// "attachment", using filename if set or defaultName otherwise.
-// "inline" and empty disposition emit no header (browser default).
-func applyDisposition(w http.ResponseWriter, disposition, filename, defaultName string) {
-	if disposition != "attachment" {
-		return
+// attachmentName returns the download file name when the disposition is
+// "attachment": opts.Filename, or defaultName when it is empty. Otherwise it
+// returns "", which means no Content-Disposition header (browser default).
+func attachmentName(opts *HandlerOptions, defaultName string) string {
+	if opts.Disposition != "attachment" {
+		return ""
 	}
-	name := filename
-	if name == "" {
-		name = defaultName
+	if opts.Filename != "" {
+		return opts.Filename
 	}
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	return defaultName
 }
 
 // WithTimeout returns a Middleware that limits the request context lifetime.

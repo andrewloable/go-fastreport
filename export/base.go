@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -148,8 +149,11 @@ func (e *ExportBase) DeleteTempFiles() {
 // ── Page-number parsing ───────────────────────────────────────────────────────
 
 // ParsePageNumbers parses a page range string like "1,3-5,12" and returns the
-// corresponding zero-based page indices (sorted, de-duplicated).
-// totalPages is the total number of pages (used to resolve trailing "-" ranges).
+// corresponding zero-based page indices (in input order, de-duplicated).
+// totalPages is the total number of pages. It resolves trailing "-" ranges, and
+// pages outside 1..totalPages are skipped, so the result never grows beyond it
+// (s may come from an untrusted client). When no page is left the result is
+// empty but not nil.
 // An empty string returns (nil, nil) — the caller should treat this as "all pages".
 func ParsePageNumbers(s string, totalPages int) ([]int, error) {
 	s = strings.ReplaceAll(s, " ", "")
@@ -169,6 +173,9 @@ func ParsePageNumbers(s string, totalPages int) ([]int, error) {
 		if part == "" {
 			continue
 		}
+		if result == nil {
+			result = []int{}
+		}
 		if idx := strings.Index(part, "-"); idx >= 0 {
 			// Range.
 			startStr := part[:idx]
@@ -184,7 +191,7 @@ func ParsePageNumbers(s string, totalPages int) ([]int, error) {
 			if start > end {
 				start, end = end, start
 			}
-			for p := start; p <= end; p++ {
+			for p := max(start, 1); p <= min(end, totalPages); p++ {
 				idx0 := p - 1
 				if !seen[idx0] {
 					seen[idx0] = true
@@ -198,7 +205,7 @@ func ParsePageNumbers(s string, totalPages int) ([]int, error) {
 				return nil, fmt.Errorf("invalid page number %q in %q", part, s)
 			}
 			idx0 := p - 1
-			if !seen[idx0] {
+			if p >= 1 && p <= totalPages && !seen[idx0] {
 				seen[idx0] = true
 				result = append(result, idx0)
 			}
@@ -306,7 +313,7 @@ func (e *ExportBase) Export(pages *preview.PreparedPages, w io.Writer, exp Expor
 			if b.NotExportable {
 				continue
 			}
-			if err := exp.ExportBand(b); err != nil {
+			if err := exp.ExportBand(exportableBand(b)); err != nil {
 				return fmt.Errorf("export: page %d band %q: %w", idx+1, b.Name, err)
 			}
 		}
@@ -320,6 +327,19 @@ func (e *ExportBase) Export(pages *preview.PreparedPages, w io.Writer, exp Expor
 	}
 	e.DeleteTempFiles()
 	return nil
+}
+
+// exportableBand returns b without its non-exportable objects. b itself is never
+// changed: when there is something to leave out, the result is a shallow copy.
+// Mirrors C# HTMLExportLayers.cs line 967 ("obj.Exportable"), for every exporter.
+func exportableBand(b *preview.PreparedBand) *preview.PreparedBand {
+	hidden := func(o preview.PreparedObject) bool { return o.NotExportable }
+	if !slices.ContainsFunc(b.Objects, hidden) {
+		return b
+	}
+	c := *b
+	c.Objects = slices.DeleteFunc(slices.Clone(b.Objects), hidden)
+	return &c
 }
 
 // Pages returns the resolved zero-based page indices (populated after Export).

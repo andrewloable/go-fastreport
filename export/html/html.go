@@ -67,6 +67,13 @@ type Exporter struct {
 	// inlined on each element. Matches C# HTMLExportStyles.InlineStyles.
 	// C# reference: HTMLExportStyles.cs GetStyle(string) → InlineStyle(style).
 	InlineStyles bool
+	// SanitizeHTML makes markup that comes from report data safe to show in a
+	// browser. HTML objects, text objects that render HTML tags and RTF objects
+	// keep only simple formatting tags; everything else is shown as text. SVG
+	// objects are written as <img>, where scripts cannot run.
+	// The default (false) writes such markup unchanged, as C# does. Set it when
+	// the data is not trusted.
+	SanitizeHTML bool
 	// Mode controls the output structure.
 	// ExportModeSingleFile (default): one HTML file written to the io.Writer.
 	// ExportModeMultiPage: one file per page written to OutputDir.
@@ -312,11 +319,6 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 		// absolute coordinates (band.Top + obj.Top) and ascending z-index.
 		bandTop := b.Top
 		for _, obj := range b.Objects {
-			// Skip non-exportable objects. Mirrors C# HTMLExportLayers.cs line 967:
-			// "if (c is ReportComponentBase obj && obj.Exportable)".
-			if obj.NotExportable {
-				continue
-			}
 			layered := obj
 			layered.Top += bandTop
 			e.renderObjectLayered(layered, scale)
@@ -326,10 +328,6 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 
 	// Flat rendering: render each object with page-absolute top coordinate (no band wrappers).
 	for _, obj := range b.Objects {
-		// Skip non-exportable objects (same check as layers mode above).
-		if obj.NotExportable {
-			continue
-		}
 		flat := obj
 		flat.Top += b.Top
 		e.renderObject(flat, scale)
@@ -470,11 +468,11 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, scale float32) {
 	case preview.ObjectTypeHtml:
 		// Emit raw HTML markup inside a positioned container div.
 		// Text is not HTML-escaped so that embedded tags are preserved.
-		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), obj.Text))
+		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), e.markup(obj.Text)))
 
 	case preview.ObjectTypeRTF:
 		// Convert RTF to HTML preserving bold, italic, underline, paragraph breaks, etc.
-		htmlContent := utils.RTFToHTML(obj.Text)
+		htmlContent := e.markup(utils.RTFToHTML(obj.Text))
 		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), htmlContent))
 
 	case preview.ObjectTypePicture:
@@ -718,8 +716,11 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, scale float32) {
 			if svgData := e.pp.BlobStore.Get(obj.BlobIdx); len(svgData) > 0 {
 				// Emit SVG inline inside a positioned container div.
 				e.sb.WriteString(fmt.Sprintf(`<div %s>`, styleAttr("")))
-				svgStr := string(svgData)
-				e.sb.WriteString(svgStr)
+				if e.SanitizeHTML {
+					e.sb.WriteString(`<img src="data:image/svg+xml;base64,` + base64.StdEncoding.EncodeToString(svgData) + `">`)
+				} else {
+					e.sb.Write(svgData)
+				}
 				e.sb.WriteString(`</div>`)
 				break
 			}
@@ -908,7 +909,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 		outerCSS.WriteString("text-decoration:line-through;")
 	}
 	// C# uses unquoted font-family and "line-height: " (space after colon).
-	outerCSS.WriteString(fmt.Sprintf("font-family:%s;font-size:%spx;", font.Name, pxVal(fontPx)))
+	outerCSS.WriteString(fmt.Sprintf("font-family:%s;font-size:%spx;", export.CSSFontName(font.Name), pxVal(fontPx)))
 
 	// Line height: ParagraphFormat.LineSpacingType takes precedence over LineHeight.
 	// Mirrors C# AdvancedTextRenderer line-spacing computation (HtmlTextRenderer.cs lines 1670-1684).
@@ -1170,7 +1171,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 	// ── Format text content ──
 	var innerText string
 	if obj.TextRenderType == 1 || obj.TextRenderType == 2 {
-		innerText = text
+		innerText = e.markup(text)
 	} else {
 		innerText = formatTextContent(text, fontPx)
 	}
@@ -1187,7 +1188,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 		if font.Style&style.FontStyleUnderline == 0 {
 			hrefStyle += ";text-decoration:none"
 		}
-		aTag := fmt.Sprintf(`<a style="%s" href="%s"`, hrefStyle, href)
+		aTag := fmt.Sprintf(`<a style="%s" href="%s"`, hrefStyle, export.HTMLString(href))
 		if obj.HyperlinkTarget != "" {
 			aTag += fmt.Sprintf(` target="%s"`, export.HTMLString(obj.HyperlinkTarget))
 		}
@@ -1355,20 +1356,30 @@ func (e *Exporter) cssClass(css string) string {
 	return e.css.Register(css)
 }
 
+// markup returns HTML that comes from the report, sanitized when SanitizeHTML is set.
+func (e *Exporter) markup(s string) string {
+	if e.SanitizeHTML {
+		return sanitizeHTML(s)
+	}
+	return s
+}
+
 // ── CSS helpers ─────────────────────────────────────────────────────────────────
 
 // hyperlinkHref returns the href attribute value for a hyperlink, matching C# GetHref
 // in SinglePage mode (the Go exporter always produces a single HTML document).
 //
 // Go HyperlinkKind values: 0=None, 1=URL, 2=PageNumber, 3=Bookmark.
-// Returns "" when no href should be emitted.
+// Returns "" when no href should be emitted. The result is not HTML-escaped.
+// Unlike C#, URLs with a scheme that can run script are dropped (export.SafeURL)
+// and the caller escapes the value: hyperlink values often come from data.
 func hyperlinkHref(kind int, value string) string {
 	if value == "" {
 		return ""
 	}
 	switch kind {
 	case 1: // URL — direct href to external URL
-		return value
+		return export.SafeURL(value)
 	case 2: // PageNumber — link to page anchor within the same document
 		// C# SinglePage: <a href="#PageN{value}">
 		return "#PageN" + value

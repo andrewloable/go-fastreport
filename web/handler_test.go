@@ -433,7 +433,7 @@ func TestWithCORS_EmptyAllowedMethods_DefaultsApplied(t *testing.T) {
 
 func TestWithCORS_AllowCredentials_SetsHeader(t *testing.T) {
 	cfg := web.CORSConfig{
-		AllowedOrigins:   []string{"*"},
+		AllowedOrigins:   []string{"http://example.com"},
 		AllowedMethods:   []string{"GET"},
 		AllowCredentials: true,
 	}
@@ -539,7 +539,7 @@ func TestWithPageRange_Middleware_PassesThrough(t *testing.T) {
 	}
 }
 
-// ── applyDisposition branches ─────────────────────────────────────────────────
+// ── attachmentName branches ─────────────────────────────────────────────────
 
 func TestNewHandler_AttachmentDefaultName(t *testing.T) {
 	// Disposition=attachment, Filename="" → uses format default name "report.html"
@@ -593,7 +593,7 @@ func TestWithCORS_NoOriginHeader_SpecificOrigin_PassesThrough(t *testing.T) {
 // ── default errHandler and error paths in buildCoreHandler ────────────────────
 
 func TestNewHandler_HTML_NilPages_DefaultError(t *testing.T) {
-	// No custom ErrorHandler → triggers default errHandler body.
+	// No custom ErrorHandler → triggers default error reply.
 	h := web.NewHandler(nil, web.FormatHTML, web.HandlerOptions{})
 	rec := get(h, "/")
 	if rec.Code != http.StatusInternalServerError {

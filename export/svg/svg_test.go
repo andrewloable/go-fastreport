@@ -1870,3 +1870,25 @@ func min(a, b int) int {
 	}
 	return b
 }
+
+func TestSVGExporter_TextObject_Hyperlink_UnsafeScheme(t *testing.T) {
+	for _, v := range []string{"javascript:alert(1)", " JaVa\tScRiPt:alert(1)", "data:text/html,x"} {
+		out := exportSVG(t, buildPageWithObjects([]preview.PreparedObject{{
+			Name: "T", Kind: preview.ObjectTypeText, Width: 150, Height: 20,
+			Text: "Click", HyperlinkKind: 1, HyperlinkValue: v,
+		}}))
+		if strings.Contains(out, "<a ") || !strings.Contains(out, "Click") {
+			t.Errorf("%q: want plain text without a link, got %s", v, out)
+		}
+	}
+}
+
+func TestSVGExporter_FontName_CannotBreakOutOfCSS(t *testing.T) {
+	out := exportSVG(t, buildPageWithObjects([]preview.PreparedObject{{
+		Name: "T", Kind: preview.ObjectTypeText, Width: 150, Height: 20, Text: "x",
+		Font: style.Font{Name: `Arial'"><script>`, Size: 10},
+	}}))
+	if !strings.Contains(out, "font-family:'Arialscript';") {
+		t.Errorf("font name not cleaned: %s", out)
+	}
+}

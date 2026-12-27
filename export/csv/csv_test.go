@@ -709,3 +709,13 @@ func TestCSVExporter_YEpsilonGrouping_SameRowWithinEpsilon(t *testing.T) {
 		t.Errorf("within epsilon: expected 2 columns in row, got %d: %v", len(rows[0]), rows[0])
 	}
 }
+
+func TestCSVExporter_SkipsNotExportableObjects(t *testing.T) {
+	out := exportCSV(t, buildPageWithObjects([]preview.PreparedObject{
+		{Kind: preview.ObjectTypeText, Left: 0, Width: 50, Height: 20, Text: "public"},
+		{Kind: preview.ObjectTypeText, Left: 60, Width: 50, Height: 20, Text: "secret", NotExportable: true},
+	}))
+	if !strings.Contains(out, "public") || strings.Contains(out, "secret") {
+		t.Errorf("unexpected CSV: %q", out)
+	}
+}

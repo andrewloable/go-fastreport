@@ -2,7 +2,12 @@
 package web
 
 import (
+	"bytes"
+	"io"
+	"log"
+	"mime"
 	"net/http"
+	"slices"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/html"
@@ -24,10 +29,7 @@ func HTMLHandler(pp *preview.PreparedPages, opts ...HTMLOption) http.Handler {
 		}
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "text/html; charset=utf-8", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
@@ -40,13 +42,7 @@ func PDFHandler(pp *preview.PreparedPages, filename string) http.Handler {
 		exp := pdf.NewExporter()
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "application/pdf")
-		if filename != "" {
-			w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
-		}
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "application/pdf", filename, nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
@@ -62,11 +58,33 @@ func ImageHandler(pp *preview.PreparedPages, opts ...ImageOption) http.Handler {
 		}
 		applyQueryPageRange(&exp.ExportBase, r)
 
-		w.Header().Set("Content-Type", "image/png")
-		if err := exp.Export(pp, w); err != nil {
-			http.Error(w, "report generation failed: "+err.Error(), http.StatusInternalServerError)
-		}
+		serve(w, r, "image/png", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
+}
+
+// serve runs export into a buffer and sends the result, so that a failing export
+// never leaves a partial body behind a 200 status. A non-empty filename makes
+// the response an attachment.
+//
+// On failure no headers have been set yet and onError writes the reply. When it
+// is nil, the error is logged and the client gets a plain 500 without details.
+func serve(w http.ResponseWriter, r *http.Request, contentType, filename string,
+	onError func(http.ResponseWriter, *http.Request, error), export func(io.Writer) error) {
+	var buf bytes.Buffer
+	if err := export(&buf); err != nil {
+		if onError != nil {
+			onError(w, r, err)
+			return
+		}
+		log.Printf("web: report generation failed: %v", err)
+		http.Error(w, "report generation failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	if filename != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	}
+	_, _ = w.Write(buf.Bytes()) // fails only when the client is gone
 }
 
 // ── CORS middleware ───────────────────────────────────────────────────────────
@@ -80,6 +98,8 @@ type CORSConfig struct {
 	// AllowedHeaders is the list of allowed request headers.
 	AllowedHeaders []string
 	// AllowCredentials sets the Access-Control-Allow-Credentials header.
+	// It has no effect when AllowedOrigins contains "*": list the trusted
+	// origins instead.
 	AllowCredentials bool
 	// MaxAge is the preflight cache duration in seconds (0 = no header).
 	MaxAge int
@@ -103,14 +123,13 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 		cfg.AllowedMethods = []string{"GET", "OPTIONS"}
 	}
 
+	wildcard := slices.Contains(cfg.AllowedOrigins, "*")
 	allowOriginFor := func(origin string) string {
-		if len(cfg.AllowedOrigins) == 0 {
-			return ""
+		if wildcard {
+			return "*"
 		}
-		for _, o := range cfg.AllowedOrigins {
-			if o == "*" || o == origin {
-				return o
-			}
+		if slices.Contains(cfg.AllowedOrigins, origin) {
+			return origin
 		}
 		return ""
 	}
@@ -127,6 +146,11 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !wildcard && len(cfg.AllowedOrigins) > 0 {
+			// The response depends on the Origin header, also when that is
+			// missing or not allowed: caches must keep the variants apart.
+			w.Header().Add("Vary", "Origin")
+		}
 		origin := r.Header.Get("Origin")
 		allowed := allowOriginFor(origin)
 		if allowed == "" && origin != "" {
@@ -145,7 +169,7 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 		if len(cfg.AllowedHeaders) > 0 {
 			w.Header().Set("Access-Control-Allow-Headers", joinStr(cfg.AllowedHeaders, ", "))
 		}
-		if cfg.AllowCredentials {
+		if cfg.AllowCredentials && !wildcard {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 		if cfg.MaxAge > 0 {
@@ -176,7 +200,14 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 //
 //   - empty or "all" → PageRangeAll (default)
 //   - a page range string like "1,3-5,7" → PageRangeCustom
+//
+// A range set by the WithPageRange middleware wins; the query is then ignored.
 func applyQueryPageRange(base *export.ExportBase, r *http.Request) {
+	if o, ok := r.Context().Value(ctxKeyPageRange{}).(pageRangeOverride); ok {
+		base.PageRange = o.pr
+		base.PageNumbers = o.pageNumbers
+		return
+	}
 	pages := r.URL.Query().Get("pages")
 	if pages == "" || pages == "all" {
 		base.PageRange = export.PageRangeAll

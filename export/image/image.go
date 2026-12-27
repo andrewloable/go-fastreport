@@ -124,10 +124,12 @@ type Exporter struct {
 	// BackgroundColor is the page background. Default is white.
 	BackgroundColor color.RGBA
 
-	// BandBorderColor is the color used to draw band outlines. Default is light gray.
+	// BandBorderColor, when not transparent, outlines every band across the page
+	// width, to show the layout. Default is transparent.
 	BandBorderColor color.RGBA
 
-	// BandFillColor is the fill color for band rectangles. Default is very light blue.
+	// BandFillColor, when not transparent, fills every band across the page width,
+	// to show the layout. Default is transparent.
 	BandFillColor color.RGBA
 
 	w   io.Writer
@@ -162,8 +164,6 @@ func NewExporter() *Exporter {
 		MonochromeTiff:  false,
 		Scale:           1.0,
 		BackgroundColor: color.RGBA{R: 255, G: 255, B: 255, A: 255},
-		BandBorderColor: color.RGBA{R: 180, G: 180, B: 180, A: 255},
-		BandFillColor:   color.RGBA{R: 230, G: 240, B: 255, A: 255},
 	}
 }
 
@@ -236,10 +236,34 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 
 	r := image.Rect(x0, y0, x1, y1)
 
-	// Fill band background.
-	draw.Draw(e.curPage, r, &image.Uniform{e.BandFillColor}, image.Point{}, draw.Src)
-	// Draw band border.
-	e.drawRect(r, e.BandBorderColor)
+	if e.BandFillColor.A > 0 {
+		draw.Draw(e.curPage, r, &image.Uniform{e.BandFillColor}, image.Point{}, draw.Over)
+	}
+	if e.BandBorderColor.A > 0 {
+		e.drawRect(r, e.BandBorderColor)
+	}
+
+	// Draw the band's own fill and border, on the same area as the HTML exporter
+	// (renderBandBackground). C# ref: ImageExport.cs ExportBand draws the band
+	// itself before its objects.
+	if !b.NoBackground {
+		left, w := 0, pageW
+		if b.Width > 0 {
+			left, w = e.scaled(int(b.Left)), e.scaled(int(b.Width))
+		}
+		bgH := b.Height
+		if b.BackgroundHeight > 0 {
+			bgH = b.BackgroundHeight
+		}
+		// Round the bottom edge, not the height, so that no gap shows between
+		// bands with fractional heights.
+		if h := e.scaled(int(b.Top+bgH)) - y0; h > 0 {
+			if b.FillColor.A > 0 {
+				draw.Draw(e.curPage, image.Rect(left, y0, left+w, y0+h), &image.Uniform{b.FillColor}, image.Point{}, draw.Over)
+			}
+			e.drawBorderLines(b.Border, left, y0, w, h)
+		}
+	}
 
 	// Render child objects.
 	for _, obj := range b.Objects {
@@ -290,7 +314,7 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, bandTop float32) {
 	}
 
 	switch obj.Kind {
-	case preview.ObjectTypeText, preview.ObjectTypeHtml:
+	case preview.ObjectTypeText, preview.ObjectTypeHtml, preview.ObjectTypeBandBackground:
 		if bounds.Empty() {
 			return
 		}

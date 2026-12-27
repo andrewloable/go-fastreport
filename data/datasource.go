@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/collate"
@@ -373,10 +374,17 @@ func (ds *BaseDataSource) MultiSortRows(keys []SortKey) {
 	})
 }
 
-// unicodeCollator provides culture-aware string comparison that matches C#'s
+// collators provides culture-aware string comparison that matches C#'s
 // default CurrentCulture sort order. Accented characters sort near their base
 // characters (e.g. â sorts as a variant of 'a'), matching System.String.Compare.
-var unicodeCollator = collate.New(language.Und)
+// It is a pool because a Collator is not safe for concurrent use.
+var collators = sync.Pool{New: func() any { return collate.New(language.Und) }}
+
+func compareText(a, b string) int {
+	c := collators.Get().(*collate.Collator)
+	defer collators.Put(c)
+	return c.CompareString(a, b)
+}
 
 // Groups of sortKey values, in sort order. nil sorts first, as in C#
 // RowComparer.Compare (DataSourceBase.cs:809-812).
@@ -442,7 +450,7 @@ func compareAny(a, b any) int {
 	}
 	// Use Unicode collation to match C# culture-sensitive string comparison.
 	// This ensures accented characters (â, é, ö) sort near their base characters.
-	return unicodeCollator.CompareString(ka.(string), kb.(string))
+	return compareText(ka.(string), kb.(string))
 }
 
 // compareNumbers compares two int64, uint64 or float64 values. NaN sorts first.

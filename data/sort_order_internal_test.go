@@ -2,6 +2,8 @@ package data
 
 import (
 	"math"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -71,4 +73,23 @@ func TestCompareAny_ConsistentOrder(t *testing.T) {
 	if compareAny(int64(1)<<53, int64(1)<<53+1) != -1 {
 		t.Error("large integers must be compared exactly")
 	}
+}
+
+// Run with -race: each report sorts its own data, so concurrent sorts must not
+// share a collator.
+func TestSortRows_ConcurrentCollation(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				got := sortedColumn("zèbre", "éclair", "âme", "ete", "été", "azur", "eau")
+				want := []any{"âme", "azur", "eau", "éclair", "ete", "été", "zèbre"}
+				if !slices.Equal(got, want) {
+					t.Errorf("got %v, want %v", got, want)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

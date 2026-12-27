@@ -44,3 +44,12 @@ func TestCalcText_StringColumnsKeepTheirText(t *testing.T) {
 		t.Errorf("Qty * Price = %v, %v; want 42", v, err)
 	}
 }
+
+func TestCalcText_LargeFloat(t *testing.T) {
+	r := calcRowReport(t, map[string]any{"V": 1234567.0})
+	for _, in := range []string{"[T.V]", "[Str([T.V])]"} {
+		if got, _ := r.CalcText(in); got != "1234567" {
+			t.Errorf("CalcText(%s) = %q, want 1234567", in, got)
+		}
+	}
+}

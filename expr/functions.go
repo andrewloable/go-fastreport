@@ -68,10 +68,7 @@ func dateDiff(date1, date2 time.Time, unit string) (float64, error) {
 
 // str converts any value to its string representation.
 func str(value any) string {
-	if value == nil {
-		return ""
-	}
-	return fmt.Sprintf("%v", value)
+	return format.ToText(value)
 }
 
 // toInt converts a numeric or string value to int.

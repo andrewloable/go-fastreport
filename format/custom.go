@@ -42,7 +42,7 @@ func NetFormat(v any, pattern string) string {
 		return fmt.Sprintf(pattern, v)
 	}
 	if pattern == "" {
-		return fmt.Sprint(v)
+		return ToText(v)
 	}
 	switch t := v.(type) {
 	case string:
@@ -64,7 +64,7 @@ func NetFormat(v any, pattern string) string {
 	if strings.ContainsAny(pattern, "0#") {
 		return formatCustomNumber(f, pattern)
 	}
-	return fmt.Sprint(v)
+	return ToText(v)
 }
 
 // formatStandardNumber handles "N2", "C", "P0" and so on. ok is false when

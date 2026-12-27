@@ -7,6 +7,7 @@ import (
 
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/expr"
+	"github.com/andrewloable/go-fastreport/format"
 )
 
 // calcContext holds the current-row data source injected via SetCalcContext.
@@ -156,9 +157,7 @@ func (r *Report) CalcText(template string) (string, error) {
 			sb.WriteString("]")
 			continue
 		}
-		if val != nil {
-			sb.WriteString(fmt.Sprintf("%v", val))
-		}
+		sb.WriteString(format.ToText(val))
 	}
 	return sb.String(), nil
 }

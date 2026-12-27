@@ -3,6 +3,10 @@ package utils
 import (
 	"fmt"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
 )
 
 // RTFToHTML converts RTF-formatted text to an HTML fragment preserving basic
@@ -272,8 +276,8 @@ func htmlEscapeString(s string) string {
 // It handles the basic subset used by FastReport RichObject:
 //   - Nested groups { … }
 //   - Control words: \rtf1, \ansi, \b, \i, \u, \par, \pard, \line, \tab, etc.
-//   - Unicode escapes: \uN? (N = UTF-16 code point)
-//   - Hex escapes: \'XX
+//   - Unicode escapes: \uN? (N = UTF-16 code unit)
+//   - Hex escapes: \'XX (Windows-1252)
 //   - Destination groups: {\*\keyword …} are skipped entirely
 //
 // The caller should evaluate bracket expressions AFTER stripping RTF, so that
@@ -293,6 +297,10 @@ func StripRTF(rtf string) string {
 	// destination group ({\*\keyword …}) that should be discarded entirely.
 	groupDepth := 0
 	skipDepth := 0
+	// uc is the \ucN value: the number of fallback characters after a \uN. It is
+	// restored at the end of a group, so ucStack keeps the values of the parents.
+	uc := 1
+	var ucStack []int
 
 	for i < n {
 		ch := rtf[i]
@@ -300,6 +308,7 @@ func StripRTF(rtf string) string {
 		switch ch {
 		case '{':
 			groupDepth++
+			ucStack = append(ucStack, uc)
 			i++
 			// Check for destination group: {\* ...} (starred destination)
 			if i < n && rtf[i] == '\\' && i+1 < n && rtf[i+1] == '*' {
@@ -318,6 +327,10 @@ func StripRTF(rtf string) string {
 				skipDepth = 0
 			}
 			groupDepth--
+			if last := len(ucStack) - 1; last >= 0 {
+				uc = ucStack[last]
+				ucStack = ucStack[:last]
+			}
 			i++
 
 		case '\\':
@@ -325,7 +338,16 @@ func StripRTF(rtf string) string {
 				i = skipControlWord(rtf, i)
 				continue
 			}
-			i = processControlWord(rtf, i, &sb)
+			switch peekControlWordName(rtf, i) {
+			case "u":
+				i = processUnicode(rtf, i, uc, &sb)
+			case "uc":
+				end := skipControlWord(rtf, i)
+				uc = parseSignedInt(rtf[i+len(`\uc`) : end])
+				i = end
+			default:
+				i = processControlWord(rtf, i, &sb)
+			}
 
 		default:
 			if skipDepth == 0 {
@@ -340,6 +362,54 @@ func StripRTF(rtf string) string {
 	}
 
 	return sb.String()
+}
+
+// processUnicode handles the \uN at position i and the uc fallback characters
+// after it. N is a signed UTF-16 code unit: a character above U+FFFF is a pair of
+// \uN. It writes the character to sb and returns the new position.
+func processUnicode(rtf string, i, uc int, sb *strings.Builder) int {
+	read := func(i int) (rune, int) {
+		end := skipControlWord(rtf, i)
+		return rune(uint16(parseSignedInt(rtf[i+len(`\u`) : end]))), skipFallback(rtf, end, uc)
+	}
+	r, i := read(i)
+	if utf16.IsSurrogate(r) {
+		low, end := rune(0), i
+		if peekControlWordName(rtf, i) == "u" {
+			low, end = read(i)
+		}
+		if r = utf16.DecodeRune(r, low); r != utf8.RuneError {
+			i = end
+		}
+	}
+	if r > 0 {
+		writeRune(sb, r)
+	}
+	return i
+}
+
+// skipFallback skips up to count fallback characters from position i on. A \'XX
+// or another control word counts as one character; a group boundary ends the
+// fallback.
+func skipFallback(rtf string, i, count int) int {
+	for i < len(rtf) && count > 0 {
+		switch {
+		case rtf[i] == '{' || rtf[i] == '}' || peekControlWordName(rtf, i) == "u":
+			return i
+		case strings.HasPrefix(rtf[i:], `\'`):
+			i = min(i+len(`\'XX`), len(rtf))
+		case rtf[i] == '\\':
+			i = skipControlWord(rtf, i)
+		case rtf[i] == '\r' || rtf[i] == '\n':
+			i++ // not a character
+			continue
+		default:
+			_, size := utf8.DecodeRuneInString(rtf[i:])
+			i += size
+		}
+		count--
+	}
+	return i
 }
 
 // processControlWord handles a backslash sequence starting at position i.
@@ -362,13 +432,18 @@ func processControlWord(rtf string, i int, sb *strings.Builder) int {
 			if i+2 < n {
 				hi := hexVal(rtf[i+1])
 				lo := hexVal(rtf[i+2])
-				if hi >= 0 && lo >= 0 {
-					sb.WriteByte(byte(hi<<4 | lo))
+				if b := byte(hi<<4 | lo); hi >= 0 && lo >= 0 && b != 0 {
+					// ponytail: \ansicpg and \fcharset are ignored, add them when
+					// reports with other code pages than Windows-1252 turn up.
+					sb.WriteRune(charmap.Windows1252.DecodeByte(b))
 				}
 				i += 3
 			} else {
 				i++
 			}
+		case '\\', '{', '}':
+			sb.WriteByte(ch)
+			i++
 		case '-', '~':
 			sb.WriteByte('-')
 			i++
@@ -393,7 +468,6 @@ func processControlWord(rtf string, i int, sb *strings.Builder) int {
 	word := rtf[start:i]
 
 	// Optional numeric parameter (may be negative).
-	paramStart := i
 	if i < n && (rtf[i] == '-' || (rtf[i] >= '0' && rtf[i] <= '9')) {
 		if rtf[i] == '-' {
 			i++
@@ -402,7 +476,6 @@ func processControlWord(rtf string, i int, sb *strings.Builder) int {
 			i++
 		}
 	}
-	param := rtf[paramStart:i]
 
 	// Skip optional trailing space (delimiter).
 	if i < n && rtf[i] == ' ' {
@@ -411,25 +484,10 @@ func processControlWord(rtf string, i int, sb *strings.Builder) int {
 
 	// Handle known control words.
 	switch word {
-	case "par", "pard":
-		sb.WriteByte('\n')
-	case "line":
+	case "par", "line":
 		sb.WriteByte('\n')
 	case "tab":
 		sb.WriteByte('\t')
-	case "u":
-		// Unicode: \uN? where N is a signed decimal UTF-16 code point.
-		// The '?' after the parameter is the ANSI fallback character and is
-		// already consumed as part of the stream — skip it.
-		cp := parseSignedInt(param)
-		if cp < 0 {
-			cp += 65536
-		}
-		if cp > 0 {
-			writeRune(sb, rune(cp))
-		}
-	case "uc":
-		// Number of ANSI chars following a \u escape — we ignore the fallback.
 	case "enspace", "emspace", "qmspace":
 		sb.WriteByte(' ')
 	case "endash":
@@ -446,8 +504,6 @@ func processControlWord(rtf string, i int, sb *strings.Builder) int {
 		sb.WriteString("\u201D")
 	case "bullet":
 		sb.WriteString("\u2022")
-	default:
-		_ = param // suppress unused
 	}
 
 	return i

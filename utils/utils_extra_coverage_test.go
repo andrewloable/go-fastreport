@@ -100,13 +100,13 @@ func TestRTFToHTML_UnderlineStillOpen_AtEnd(t *testing.T) {
 
 // ── rtf.go: processControlWord (StripRTF) uncovered branches ─────────────────
 
-// TestProcessControlWord_NegativeUnicode covers the `cp < 0 → cp += 65536` path.
-func TestProcessControlWord_NegativeUnicode(t *testing.T) {
+// TestProcessUnicode_Negative: a negative parameter is a code unit above 32767.
+func TestProcessUnicode_Negative(t *testing.T) {
 	var sb strings.Builder
 	// \u-1 — negative code point should become 65535.
-	processControlWord(`\u-1`, 0, &sb)
+	processUnicode(`\u-1`, 0, 1, &sb)
 	if sb.Len() == 0 {
-		t.Error("processControlWord \\u-1: expected non-empty output for cp=65535")
+		t.Error("processUnicode \\u-1: expected non-empty output for cp=65535")
 	}
 }
 

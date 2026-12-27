@@ -618,7 +618,7 @@ func TestRTFExporter_DefaultFontSize_ZeroSize_Defaults12pt(t *testing.T) {
 
 func TestRTFExporter_RTFObject_EscapedLiterals(t *testing.T) {
 	// Exercise the escaped literal branch: \\, \{, \} inside RTF source.
-	// rtfStripControlWords should output the literal chars \, {, } respectively,
+	// utils.StripRTF should output the literal chars \, {, } respectively,
 	// which are then re-escaped by rtfEscape.
 	pp := buildPageWithObjects([]preview.PreparedObject{
 		{

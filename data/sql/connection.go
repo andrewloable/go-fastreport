@@ -11,6 +11,8 @@ package sql
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
 )
@@ -47,12 +49,19 @@ func NewPostgresConnection() *PostgresConnection {
 }
 
 // BuildDSN builds and sets the DSN from the individual connection fields.
+// The DSN contains the password: do not log it.
 func (c *PostgresConnection) BuildDSN() {
 	c.ConnectionString = fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
+		quotePostgres(c.Host), c.Port, quotePostgres(c.User), quotePostgres(c.Password),
+		quotePostgres(c.Database), quotePostgres(c.SSLMode),
 	)
 }
+
+var postgresEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// quotePostgres quotes a value of a key/value connection string.
+func quotePostgres(s string) string { return "'" + postgresEscaper.Replace(s) + "'" }
 
 // ── MySQL ─────────────────────────────────────────────────────────────────────
 
@@ -83,10 +92,14 @@ func NewMySQLConnection() *MySQLConnection {
 }
 
 // BuildDSN builds and sets the DSN from the individual connection fields.
+// The DSN contains the password: do not log it.
+//
+// The driver has no escape for the user name, which must not contain ':'. The
+// password can hold any character.
 func (c *MySQLConnection) BuildDSN() {
 	c.ConnectionString = fmt.Sprintf(
 		"%s:%s@tcp(%s:%d)/%s?parseTime=true",
-		c.User, c.Password, c.Host, c.Port, c.Database,
+		c.User, c.Password, c.Host, c.Port, url.PathEscape(c.Database),
 	)
 }
 
@@ -149,13 +162,22 @@ func NewMSSQLConnection() *MSSQLConnection {
 }
 
 // BuildDSN builds and sets the DSN from the individual connection fields.
+// The DSN contains the password: do not log it.
+//
+// A port takes precedence over Instance in the driver, so with an Instance the
+// default port is left out: the SQL Server Browser service then gives the port.
 func (c *MSSQLConnection) BuildDSN() {
-	instance := ""
-	if c.Instance != "" {
-		instance = `\` + c.Instance
+	u := url.URL{
+		Scheme:   "sqlserver",
+		User:     url.UserPassword(c.User, c.Password),
+		Host:     fmt.Sprintf("%s:%d", c.Host, c.Port),
+		RawQuery: url.Values{"database": {c.Database}}.Encode(),
 	}
-	c.ConnectionString = fmt.Sprintf(
-		"sqlserver://%s:%s@%s%s:%d?database=%s",
-		c.User, c.Password, c.Host, instance, c.Port, c.Database,
-	)
+	if c.Instance != "" {
+		u.Path = "/" + c.Instance
+		if c.Port == 1433 {
+			u.Host = c.Host
+		}
+	}
+	c.ConnectionString = u.String()
 }

@@ -171,13 +171,7 @@ func (r *Report) buildCalcEnv() expr.Env {
 
 	if r.dictionary != nil {
 		// Parameters.
-		for _, p := range r.dictionary.Parameters() {
-			env[p.Name] = p.Value
-			// Also store under sanitized key so names with hyphens/spaces resolve.
-			if key := sanitizeIdent(p.Name); key != p.Name {
-				env[key] = p.Value
-			}
-		}
+		addParameters(env, "", r.dictionary.Parameters())
 		// System variables.
 		for _, sv := range r.dictionary.SystemVariables() {
 			env[sv.Name] = sv.Value
@@ -238,6 +232,20 @@ func (r *Report) buildCalcEnv() expr.Env {
 	}
 
 	return env
+}
+
+// addParameters adds params and their nested parameters to env. A nested
+// parameter is referenced by its full name: [Parent.Child].
+func addParameters(env expr.Env, prefix string, params []*data.Parameter) {
+	for _, p := range params {
+		name := prefix + p.Name
+		env[name] = p.Value
+		// Also store under sanitized key so names with dots/hyphens/spaces resolve.
+		if key := sanitizeIdent(name); key != name {
+			env[key] = p.Value
+		}
+		addParameters(env, name+".", p.Parameters())
+	}
 }
 
 // unwrapBrackets removes a single enclosing [...] pair if the entire expression

@@ -142,8 +142,8 @@ func TestFilter_ExcludesAllRows(t *testing.T) {
 
 // ── extractBracketedNames helper ─────────────────────────────────────────────
 
-func TestFilter_InvalidExpr_PassesThrough(t *testing.T) {
-	// An expression that fails to compile should pass rows through (not crash).
+func TestFilter_InvalidExpr_ReturnsError(t *testing.T) {
+	// C# raises the expression error (DataSourceBase.InitShared -> Report.Calc).
 	e := buildFilterEngine(t)
 	db := band.NewDataBand()
 	db.SetName("DB")
@@ -153,11 +153,10 @@ func TestFilter_InvalidExpr_PassesThrough(t *testing.T) {
 	db.SetFilter("this is not valid +++")
 
 	before := bandCount(e)
-	// Should not panic.
-	_ = e.RunDataBandFull(db)
-	added := bandCount(e) - before
-	// Pass-through behaviour: both rows rendered.
-	if added != 2 {
-		t.Errorf("expected 2 bands (invalid filter pass-through), got %d", added)
+	if err := e.RunDataBandFull(db); err == nil {
+		t.Error("expected an error for an invalid filter")
+	}
+	if added := bandCount(e) - before; added != 0 {
+		t.Errorf("expected no bands after a filter error, got %d", added)
 	}
 }

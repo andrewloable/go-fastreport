@@ -1,0 +1,189 @@
+package engine_test
+
+// Behaviour tests for data band flow: filters, groups, master-detail, page
+// and column breaks. Each test runs a whole report and compares the printed text.
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/andrewloable/go-fastreport/band"
+	"github.com/andrewloable/go-fastreport/data"
+	"github.com/andrewloable/go-fastreport/engine"
+	"github.com/andrewloable/go-fastreport/object"
+	"github.com/andrewloable/go-fastreport/report"
+	"github.com/andrewloable/go-fastreport/reportpkg"
+)
+
+// flowDS builds a data source from a header ("I,P") and rows of values.
+func flowDS(t *testing.T, name, cols string, rows ...[]any) *data.BaseDataSource {
+	t.Helper()
+	ds := data.NewBaseDataSource(name)
+	names := strings.Split(cols, ",")
+	for _, c := range names {
+		ds.AddColumn(data.Column{Name: c})
+	}
+	for _, r := range rows {
+		row := map[string]any{}
+		for i, c := range names {
+			row[c] = r[i]
+		}
+		ds.AddRow(row)
+	}
+	if err := ds.Init(); err != nil {
+		t.Fatal(err)
+	}
+	return ds
+}
+
+func flowText(name, text string) *object.TextObject {
+	txt := object.NewTextObject()
+	txt.SetName(name)
+	txt.SetWidth(90)
+	txt.SetHeight(10)
+	txt.SetText(text)
+	return txt
+}
+
+func flowDataBand(name, text string, ds band.DataSource) *band.DataBand {
+	db := band.NewDataBand()
+	db.SetName(name)
+	db.SetHeight(10)
+	db.SetDataSource(ds)
+	db.Objects().Add(flowText(name+"Text", text))
+	return db
+}
+
+// flowGroup builds a group header; exactly one of nested and db must be set.
+func flowGroup(name, cond string, nested *band.GroupHeaderBand, db *band.DataBand) *band.GroupHeaderBand {
+	gh := band.NewGroupHeaderBand()
+	gh.SetName(name)
+	gh.SetHeight(10)
+	gh.SetCondition(cond)
+	gh.Objects().Add(flowText(name+"Text", name+":"+cond))
+	if nested != nil {
+		gh.SetNestedGroup(nested)
+	}
+	gh.SetData(db)
+	return gh
+}
+
+func flowReport(root report.Base, sources ...*data.BaseDataSource) *reportpkg.Report {
+	r := reportpkg.NewReport()
+	for _, ds := range sources {
+		r.Dictionary().AddDataSource(ds)
+	}
+	pg := reportpkg.NewReportPage()
+	pg.AddBand(root)
+	r.AddPage(pg)
+	return r
+}
+
+// flowOutput runs r and returns all printed texts, joined by spaces; pages are
+// separated by "|".
+func flowOutput(t *testing.T, r *reportpkg.Report) string {
+	t.Helper()
+	e := engine.New(r)
+	if err := e.Run(engine.DefaultRunOptions()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return flowPages(e)
+}
+
+func flowPages(e *engine.ReportEngine) string {
+	var pages []string
+	pp := e.PreparedPages()
+	for i := 0; i < pp.Count(); i++ {
+		var out []string
+		for _, b := range pp.GetPage(i).Bands {
+			for _, o := range b.Objects {
+				if o.Text != "" {
+					out = append(out, o.Text)
+				}
+			}
+		}
+		pages = append(pages, strings.Join(out, " "))
+	}
+	return strings.Join(pages, "|")
+}
+
+func wantFlow(t *testing.T, r *reportpkg.Report, want string) {
+	t.Helper()
+	if got := flowOutput(t, r); got != want {
+		t.Errorf("printed %q, want %q", got, want)
+	}
+}
+
+// ── Filter (ivs.1) ────────────────────────────────────────────────────────────
+
+func TestFlow_FilterParameter(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1}, []any{5}, []any{3}, []any{9})
+	db := flowDataBand("D", "[A.V]", ds)
+	db.SetFilter("[A.V] > [Min]")
+	r := flowReport(db, ds)
+	r.Dictionary().AddParameter(&data.Parameter{Name: "Min", Value: 3})
+	wantFlow(t, r, "5 9")
+
+	// Nested parameter.
+	limits := &data.Parameter{Name: "My Limits"}
+	limits.AddParameter(&data.Parameter{Name: "Min", Value: 5})
+	r.Dictionary().AddParameter(limits)
+	db.SetFilter("[A.V] > [My Limits.Min]")
+	wantFlow(t, r, "9")
+}
+
+func TestFlow_FilterRelatedColumn(t *testing.T) {
+	parent := flowDS(t, "Parent", "ID,Name", []any{1, "x"}, []any{2, "y"})
+	child := flowDS(t, "Child", "C,PID", []any{"c1", 1}, []any{"c2", 2}, []any{"c3", 2})
+	db := flowDataBand("D", "[Child.C]", child)
+	db.SetFilter(`[Child.Parent.Name] == "y"`)
+	r := flowReport(db, parent, child)
+	r.Dictionary().AddRelation(&data.Relation{Enabled: true, ParentDataSource: parent, ChildDataSource: child,
+		ParentColumns: []string{"ID"}, ChildColumns: []string{"PID"}})
+	wantFlow(t, r, "c2 c3")
+}
+
+func TestFlow_FilterInvalidExpressionIsAnError(t *testing.T) {
+	for _, filter := range []string{"[A.Missing] > 3", "[A.V] >", "[A.V] > 3 +++"} {
+		for _, grouped := range []bool{false} {
+			ds := flowDS(t, "A", "V", []any{1}, []any{5})
+			db := flowDataBand("D", "[A.V]", ds)
+			db.SetFilter(filter)
+			var root report.Base = db
+			if grouped {
+				root = flowGroup("G", "[A.V]", nil, db)
+			}
+			e := engine.New(flowReport(root, ds))
+			if err := e.Run(engine.DefaultRunOptions()); err == nil {
+				t.Errorf("filter %q grouped=%v: no error, printed %q", filter, grouped, flowPages(e))
+			}
+		}
+	}
+}
+
+// Rows with nulls, and text that looks like a number, must not abort the report.
+func TestFlow_FilterMixedValues(t *testing.T) {
+	for _, c := range []struct{ typ, filter, want string }{
+		{"", "[A.V] > 3", "5"},
+		{"System.Int32", "[A.V] < 3", "a"}, // C#: null converts to 0
+		{"System.String", `[A.V] == "AB"`, "AB"},
+		{"System.String", `[A.V] != ""`, "12 AB"},
+	} {
+		ds := data.NewBaseDataSource("A")
+		ds.AddColumn(data.Column{Name: "V", DataType: c.typ})
+		ds.AddColumn(data.Column{Name: "T"})
+		if c.typ == "System.String" {
+			ds.AddRow(map[string]any{"V": "12", "T": "12"})
+			ds.AddRow(map[string]any{"V": "AB", "T": "AB"})
+			ds.AddRow(map[string]any{"V": nil, "T": "null"})
+		} else {
+			ds.AddRow(map[string]any{"V": nil, "T": "a"})
+			ds.AddRow(map[string]any{"V": 5, "T": "5"})
+		}
+		_ = ds.Init()
+		db := flowDataBand("D", "[A.T]", ds)
+		db.SetFilter(c.filter)
+		t.Run(c.filter, func(t *testing.T) { wantFlow(t, flowReport(db, ds), c.want) })
+	}
+}
+

@@ -127,15 +127,15 @@ func TestEvalBandFilter_QualifiedName(t *testing.T) {
 
 	// First row: Amount=50 → should pass (>10)
 	_ = ds.First()
-	result := e.evalBandFilter(db)
-	if !result {
+	result, err := e.evalBandFilter(db)
+	if err != nil || !result {
 		t.Error("evalBandFilter qualified name: row with Amount=50 should pass filter > 10")
 	}
 
 	// Second row: Amount=5 → should fail (<10 is not > 10)
 	_ = ds.Next()
-	result = e.evalBandFilter(db)
-	if result {
+	result, err = e.evalBandFilter(db)
+	if err != nil || result {
 		// May return true on eval error (pass-through behaviour is OK too).
 		// Just ensure we exercised the colName != qualName branch without panicking.
 	}

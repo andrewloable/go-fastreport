@@ -16,7 +16,7 @@ import (
 
 // TestEvalBandFilter_NilDataSource exercises the ds == nil guard (filter.go:24-26).
 // A filter expression is set but no data source is bound, so DataSourceRef()
-// returns nil and evalBandFilter must return true (pass-through).
+// returns nil and the expression can only use report-level names.
 func TestEvalBandFilter_NilDataSource(t *testing.T) {
 	r := reportpkg.NewReport()
 	pg := reportpkg.NewReportPage()
@@ -32,8 +32,8 @@ func TestEvalBandFilter_NilDataSource(t *testing.T) {
 	db.SetVisible(true)
 	db.SetFilter("[val] > 0") // filter set, but no SetDataSource call → DataSourceRef() == nil
 
-	result := e.evalBandFilter(db)
-	if !result {
-		t.Error("evalBandFilter with nil DataSource should return true, got false")
+	// [val] is neither a column nor a parameter: C# Report.Calc raises an error.
+	if _, err := e.evalBandFilter(db); err == nil {
+		t.Error("evalBandFilter with an unknown name should return an error")
 	}
 }

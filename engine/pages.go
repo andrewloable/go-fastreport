@@ -283,13 +283,13 @@ func (e *ReportEngine) startColumn(pg *reportpkg.ReportPage) {
 //
 // Matches C# EndColumn flow:
 //  1. Fire ColumnFinished event
-//  2. If keeping, CutObjects
+//  2. If keeping, CutObjects (done by the caller, startNewPageForCurrent)
 //  3. ShowReprintFooters
 //  4. Show ColumnFooter
 //  5. Increment curColumn; wrap to 0 if past last
 //  6. Calculate curX from column positions
 //  7. If curColumn == 0 -> EndPage else StartColumn
-//  8. If keeping, PasteObjects
+//  8. If keeping, PasteObjects (done by the caller, startNewPageForCurrent)
 func (e *ReportEngine) endColumn(pg *reportpkg.ReportPage) bool {
 	cols := pg.Columns.Count
 	if cols <= 1 {
@@ -297,11 +297,6 @@ func (e *ReportEngine) endColumn(pg *reportpkg.ReportPage) bool {
 	}
 	// Step 1: fire ColumnFinished event.
 	e.OnStateChanged(pg, EngineStateColumnFinished)
-
-	// Step 2: check keep.
-	if e.keeping {
-		e.cutObjects()
-	}
 
 	// Step 3: show reprint footers.
 	e.ShowReprintFooters()
@@ -327,20 +322,11 @@ func (e *ReportEngine) endColumn(pg *reportpkg.ReportPage) bool {
 
 	// Step 7: if wrapped to column 0, signal caller to end page.
 	if e.curColumn == 0 {
-		// Step 8: paste kept objects after new page starts (handled by caller).
-		if e.keeping {
-			e.pasteObjects()
-		}
 		return false // caller should end page and start new one
 	}
 
 	// Still on the same page, start the next column.
 	e.startColumn(pg)
-
-	// Step 8: paste kept objects.
-	if e.keeping {
-		e.pasteObjects()
-	}
 	return true // advanced to next column, same page
 }
 

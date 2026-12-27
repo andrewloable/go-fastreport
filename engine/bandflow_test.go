@@ -329,3 +329,61 @@ func TestFlow_AbsRowNumber(t *testing.T) {
 	db.Columns().Layout = band.ColumnLayoutDownThenAcross
 	wantFlow(t, flowReport(db, ds), "1/1 2/2 3/3")
 }
+
+// ── Page columns (ivs.6) ──────────────────────────────────────────────────────
+
+func flowColumnPage(r *reportpkg.Report) *reportpkg.ReportPage {
+	pg := r.Pages()[0]
+	pg.Columns.Count = 2
+	pg.Columns.Width = 95
+	pg.Columns.Positions = []float32{0, 95}
+	ch := band.NewColumnHeaderBand()
+	ch.SetName("CH")
+	ch.SetHeight(10)
+	ch.Objects().Add(flowText("CHText", "CH"))
+	pg.SetColumnHeader(ch)
+	return pg
+}
+
+func TestFlow_ColumnHeaderOncePerColumn(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1}, []any{2}, []any{3}, []any{4}, []any{5})
+	db := flowDataBand("D", "[A.V]", ds)
+	db.SetHeight(450)
+	r := flowReport(db, ds)
+	flowColumnPage(r)
+	wantFlow(t, r, "CH 1 2 CH 3 4|CH 5")
+}
+
+// A kept group that does not fit moves to the next column, or to the first
+// column of the next page, as a whole.
+func TestFlow_KeepTogetherInColumns(t *testing.T) {
+	ds := flowDS(t, "A", "G,V", []any{"a", 1}, []any{"b", 2}, []any{"b", 3}, []any{"c", 4}, []any{"c", 5})
+	db := flowDataBand("D", "[A.V]", ds)
+	db.SetHeight(400)
+	gh := flowGroup("G", "[A.G]", nil, db)
+	gh.SetKeepTogether(true)
+	r := flowReport(gh, ds)
+	flowColumnPage(r)
+
+	e := engine.New(r)
+	if err := e.Run(engine.DefaultRunOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := flowPages(e), "CH G:a 1 CH G:b 2 3|CH G:c 4 5"; got != want {
+		t.Fatalf("printed %q, want %q", got, want)
+	}
+	left := map[string]float32{}
+	for i := 0; i < e.PreparedPages().Count(); i++ {
+		for _, b := range e.PreparedPages().GetPage(i).Bands {
+			for _, o := range b.Objects {
+				left[o.Text] = o.Left
+				if b.Left != o.Left {
+					t.Errorf("%s: band at %v, object at %v", o.Text, b.Left, o.Left)
+				}
+			}
+		}
+	}
+	if left["G:b"] != left["3"] || left["G:b"] == 0 || left["G:c"] != 0 || left["5"] != 0 {
+		t.Errorf("kept bands are in the wrong column: %v", left)
+	}
+}

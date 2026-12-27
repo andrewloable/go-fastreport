@@ -414,7 +414,6 @@ func (e *ReportEngine) startNewPageForCurrent() {
 	if e.currentPage.Columns.Count > 1 {
 		if e.endColumn(e.currentPage) {
 			// Successfully advanced to the next column on the same page.
-			e.startColumn(e.currentPage)
 			e.FinishKeepTogether()
 			return
 		}

@@ -850,7 +850,7 @@ func (pp *PreparedPages) CutObjects(position int) {
 }
 
 // PasteObjects adds the previously cut bands to the current page, offsetting
-// each band's Top by dy. dx is reserved for column support (unused here).
+// each band's Top by dy and its Left by dx (kept bands moving to another column).
 func (pp *PreparedPages) PasteObjects(dx, dy float32) {
 	pg := pp.CurrentPage()
 	if pg == nil || len(pp.cutBands) == 0 {
@@ -860,6 +860,10 @@ func (pp *PreparedPages) PasteObjects(dx, dy float32) {
 	for _, b := range pp.cutBands {
 		copy := *b
 		copy.Top += dy
+		copy.Left += dx
+		for i := range copy.Objects {
+			copy.Objects[i].Left += dx // object positions include the column offset
+		}
 		pg.Bands = append(pg.Bands, &copy)
 	}
 	pp.cutBands = nil

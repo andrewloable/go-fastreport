@@ -175,7 +175,7 @@ type Total struct {
 	// PrintOn is the name of the band where the total is printed/reset.
 	PrintOn string
 	// ResetAfterPrint resets the total after it is printed.
-	// C# default: false.
+	// C# default: true (serialized only when false).
 	ResetAfterPrint bool
 	// ResetOnReprint controls whether the total resets when a band is reprinted.
 	// C# default: true (serialized only when false).

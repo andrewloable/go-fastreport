@@ -129,6 +129,21 @@ func (w *Writer) WriteObjectNamed(name string, obj report.Serializable) error {
 	return w.EndObject()
 }
 
+// WriteElementText writes a child element whose content is text, e.g.
+// <ScriptText>…</ScriptText>. Read it back with Reader.ReadInnerText.
+func (w *Writer) WriteElementText(name, text string) error {
+	if err := w.BeginObject(name); err != nil {
+		return err
+	}
+	if err := w.flushPending(); err != nil {
+		return err
+	}
+	if err := w.enc.EncodeToken(xml.CharData(text)); err != nil {
+		return err
+	}
+	return w.EndObject()
+}
+
 // WriteStr writes a named string attribute on the current element.
 func (w *Writer) WriteStr(name, value string) {
 	w.addAttr(name, value)

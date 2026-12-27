@@ -655,7 +655,7 @@ func TestReport_Serialize_AllInfoFields(t *testing.T) {
 	r.Info.CreatorVersion = "2023.1"
 	r.Info.SavePreviewPicture = true
 	r.Compressed = true
-	r.ConvertNulls = true
+	r.ConvertNulls = false
 	r.DoublePass = true
 	r.InitialPageNumber = 3
 	r.MaxPages = 10
@@ -683,7 +683,7 @@ func TestReport_Serialize_AllInfoFields(t *testing.T) {
 		`ReportInfo.Modified="2024-06-15"`,
 		`ReportInfo.CreatorVersion="2023.1"`,
 		`ReportInfo.SavePreviewPicture="true"`,
-		`ConvertNulls="true"`,
+		`ConvertNulls="false"`,
 		`DoublePass="true"`,
 		`InitialPageNumber="3"`,
 		`MaxPages="10"`,

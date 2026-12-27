@@ -347,10 +347,10 @@ func (s *totalSerializer) Serialize(w report.Writer) error {
 	if t.PrintOn != "" {
 		w.WriteStr("PrintOn", t.PrintOn)
 	}
-	if t.ResetAfterPrint {
-		w.WriteBool("ResetAfterPrint", true)
+	// C# default for both flags is true; write only when false.
+	if !t.ResetAfterPrint {
+		w.WriteBool("ResetAfterPrint", false)
 	}
-	// C# default for ResetOnReprint is true; write only when false.
 	if !t.ResetOnReprint {
 		w.WriteBool("ResetOnReprint", false)
 	}

@@ -349,7 +349,7 @@ func TestReport_Serialize_AllNonDefaultAttributes(t *testing.T) {
 	r.Info.CreatorVersion = "2024.2"
 	r.Info.SavePreviewPicture = true
 	r.Compressed = false // keep plain for easy inspection
-	r.ConvertNulls = true
+	r.ConvertNulls = false
 	r.DoublePass = true
 	r.InitialPageNumber = 3
 	r.MaxPages = 50
@@ -370,7 +370,7 @@ func TestReport_Serialize_AllNonDefaultAttributes(t *testing.T) {
 		`ReportInfo.Modified="2025-06-15"`,
 		`ReportInfo.CreatorVersion="2024.2"`,
 		`ReportInfo.SavePreviewPicture="true"`,
-		`ConvertNulls="true"`,
+		`ConvertNulls="false"`,
 		`DoublePass="true"`,
 		`InitialPageNumber="3"`,
 		`MaxPages="50"`,
@@ -390,8 +390,8 @@ func TestReport_Serialize_AllNonDefaultAttributes(t *testing.T) {
 	if r2.Info.Name != "SerializeAllRpt" {
 		t.Errorf("Info.Name after round-trip: %q", r2.Info.Name)
 	}
-	if r2.ConvertNulls != true {
-		t.Error("ConvertNulls should be true after round-trip")
+	if r2.ConvertNulls != false {
+		t.Error("ConvertNulls should be false after round-trip")
 	}
 	if r2.InitialPageNumber != 3 {
 		t.Errorf("InitialPageNumber after round-trip: %d", r2.InitialPageNumber)

@@ -527,8 +527,9 @@ func (r *Report) Serialize(w report.Writer) error {
 	if r.Compressed {
 		w.WriteBool("Compressed", true)
 	}
-	if r.ConvertNulls {
-		w.WriteBool("ConvertNulls", true)
+	// The default is true, so only false is written.
+	if !r.ConvertNulls {
+		w.WriteBool("ConvertNulls", false)
 	}
 	if r.DoublePass {
 		w.WriteBool("DoublePass", true)
@@ -554,6 +555,14 @@ func (r *Report) Serialize(w report.Writer) error {
 	// ReportInfo fields — delegate to ReportInfo.Serialize.
 	// C# ref: ReportInfo.cs Serialize() method (~line 219).
 	r.Info.Serialize(w)
+	// Script text is element content, which report.Writer cannot express.
+	if r.ScriptText != "" {
+		if tw, ok := w.(interface{ WriteElementText(name, text string) error }); ok {
+			if err := tw.WriteElementText("ScriptText", r.ScriptText); err != nil {
+				return err
+			}
+		}
+	}
 	// Write Styles child element when the stylesheet has entries.
 	if r.styles.Len() > 0 {
 		if err := w.WriteObject(&stylesSerializer{r.styles}); err != nil {

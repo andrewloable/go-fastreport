@@ -1494,7 +1494,7 @@ func TestDeserializeTotal_NewFields(t *testing.T) {
 
 // TestSerializeTotal_NewFields verifies that ResetAfterPrint, EvaluateCondition,
 // and IncludeInvisibleRows are written to FRX when non-default.
-// ResetOnReprint is written only when false (C# default is true).
+// ResetAfterPrint and ResetOnReprint are written only when false (C# default is true).
 func TestSerializeTotal_NewFields(t *testing.T) {
 	r := NewReport()
 	pg := NewReportPage()
@@ -1504,7 +1504,7 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 		Name:                 "T1",
 		Expression:           "[Qty]",
 		TotalType:            data.TotalTypeCount,
-		ResetAfterPrint:      true,
+		ResetAfterPrint:      false, // non-default (C# default is true)
 		ResetOnReprint:       false, // non-default (C# default is true)
 		EvaluateCondition:    "[Active]",
 		IncludeInvisibleRows: true,
@@ -1514,7 +1514,7 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 		t.Fatalf("SaveToString: %v", err)
 	}
 	for _, want := range []string{
-		`ResetAfterPrint="true"`,
+		`ResetAfterPrint="false"`,
 		`ResetOnReprint="false"`,
 		`EvaluateCondition="[Active]"`,
 		`IncludeInvisibleRows="true"`,
@@ -1525,17 +1525,18 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 	}
 }
 
-// TestSerializeTotal_DefaultsOmitted verifies that ResetOnReprint (true by default)
-// and ResetAfterPrint/IncludeInvisibleRows (false by default) are omitted when default.
+// TestSerializeTotal_DefaultsOmitted verifies that ResetAfterPrint/ResetOnReprint (true by
+// default) and IncludeInvisibleRows (false by default) are omitted when default.
 func TestSerializeTotal_DefaultsOmitted(t *testing.T) {
 	r := NewReport()
 	pg := NewReportPage()
 	pg.SetName("P1")
 	r.AddPage(pg)
 	r.Dictionary().AddTotal(&data.Total{
-		Name:           "T1",
-		Expression:     "[Amount]",
-		ResetOnReprint: true, // default — should NOT be written
+		Name:            "T1",
+		Expression:      "[Amount]",
+		ResetAfterPrint: true, // default — should NOT be written
+		ResetOnReprint:  true, // default — should NOT be written
 	})
 	xml, err := r.SaveToString()
 	if err != nil {

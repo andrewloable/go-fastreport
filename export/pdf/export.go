@@ -183,9 +183,10 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 			} else {
 				e.renderTextObject(contents, b, obj)
 			}
-		// Line and Shape rendered as rectangle outlines.
-		case preview.ObjectTypeLine, preview.ObjectTypeShape:
-			e.renderRectObject(contents, b, obj)
+		case preview.ObjectTypeLine:
+			e.renderLineObject(contents, b, obj)
+		case preview.ObjectTypeShape:
+			e.renderShapeObject(contents, b, obj)
 		case preview.ObjectTypePicture:
 			if obj.IsBarcode && obj.BarcodeModules != nil {
 				// Render barcode as PDF vector paths (crisp at any zoom).
@@ -449,25 +450,118 @@ func (e *Exporter) measureText(alias, text string, fontPt float64) float64 {
 	return pdfEstimateTextWidth(text, fontPt)
 }
 
-// renderRectObject draws fill and border for Line/Shape objects.
-func (e *Exporter) renderRectObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
-	xPt := float64(export.PixelsToPoints(obj.Left))
-	yPt := e.curPage.Height - float64(export.PixelsToPoints(b.Top+obj.Top+obj.Height))
-	wPt := float64(export.PixelsToPoints(obj.Width))
-	hPt := float64(export.PixelsToPoints(obj.Height))
+// objectRectPt converts the object's bounds to PDF points. x, y is the
+// bottom-left corner; w and h keep the sign of the object's size.
+func (e *Exporter) objectRectPt(b *preview.PreparedBand, obj preview.PreparedObject) (x, y, w, h float64) {
+	return float64(export.PixelsToPoints(obj.Left)),
+		e.curPage.Height - float64(export.PixelsToPoints(b.Top+obj.Top+obj.Height)),
+		float64(export.PixelsToPoints(obj.Width)),
+		float64(export.PixelsToPoints(obj.Height))
+}
 
-	// Fill background.
+// pdfPenOp returns the operators selecting the colour and width of a line or
+// shape outline: the left border line, defaulting to a black 1px pen.
+func (e *Exporter) pdfPenOp(b *style.Border) string {
+	col, width := color.RGBA{A: 255}, float32(1)
+	if l := b.Lines[0]; l != nil {
+		if l.Color.A > 0 {
+			col = l.Color
+		}
+		if l.Width > 0 {
+			width = l.Width
+		}
+	}
+	return fmt.Sprintf("%s %.3f w", e.pdfStrokeColorOp(col), float64(export.PixelsToPoints(width)))
+}
+
+// renderLineObject strokes a LineObject. A diagonal line runs from the
+// object's Left/Top by its signed Width/Height; other lines run along the
+// longer side.
+// ponytail: dash styles and line caps are not drawn.
+func (e *Exporter) renderLineObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	x, y, w, h := e.objectRectPt(b, obj)
+	x1, y1, x2, y2 := x, y+h, x+w, y
+	if !obj.LineDiagonal {
+		if math.Abs(w) >= math.Abs(h) {
+			y1 = y + h/2
+			y2 = y1
+		} else {
+			x1 = x + w/2
+			x2 = x1
+		}
+	}
+	c.WriteString(fmt.Sprintf("q %s %.4f %.4f m %.4f %.4f l S Q\n", e.pdfPenOp(&obj.Border), x1, y1, x2, y2))
+}
+
+// renderShapeObject fills and outlines a ShapeObject.
+// Geometry follows C# ShapeObject.Draw (ShapeObject.cs).
+func (e *Exporter) renderShapeObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	x, y, w, h := e.objectRectPt(b, obj)
+
+	// Containers arrive as rectangles too; their border has individual sides.
+	if obj.ShapeKind == 0 && obj.Border.VisibleLines != style.BorderLinesNone {
+		if obj.FillColor.A > 0 {
+			e.pdfFillRect(c, x, y, w, h, obj.FillColor)
+		}
+		e.pdfDrawBorder(c, x, y, w, h, &obj.Border)
+		return
+	}
+
+	var path string
+	switch obj.ShapeKind {
+	case 1: // RoundRectangle: Curve is the arc diameter in tens of pixels
+		d := math.Min(w, h)
+		if obj.ShapeCurve == 0 {
+			d /= 4
+		} else {
+			d = math.Min(d, float64(export.PixelsToPoints(obj.ShapeCurve*10)))
+		}
+		path = pdfRoundRectPath(x, y, w, h, d/2, d/2)
+	case 2: // Ellipse
+		path = pdfRoundRectPath(x, y, w, h, w/2, h/2)
+	case 3: // Triangle
+		path = fmt.Sprintf("%.4f %.4f m %.4f %.4f l %.4f %.4f l h", x+w/2, y+h, x+w, y, x, y)
+	case 4: // Diamond
+		path = fmt.Sprintf("%.4f %.4f m %.4f %.4f l %.4f %.4f l %.4f %.4f l h",
+			x+w/2, y+h, x+w, y+h/2, x+w/2, y, x, y+h/2)
+	default: // Rectangle
+		path = fmt.Sprintf("%.4f %.4f %.4f %.4f re", x, y, w, h)
+	}
+
+	pen := e.pdfPenOp(&obj.Border)
 	if obj.FillColor.A > 0 {
-		e.pdfFillRect(c, xPt, yPt, wPt, hPt, obj.FillColor)
+		c.WriteString(fmt.Sprintf("q %s %s %s B Q\n", e.pdfFillColorOp(obj.FillColor), pen, path))
+	} else {
+		c.WriteString(fmt.Sprintf("q %s %s S Q\n", pen, path))
 	}
+}
 
-	// Border.
-	e.pdfDrawBorder(c, xPt, yPt, wPt, hPt, &obj.Border)
-
-	// If no border was specified but it's a shape, draw a simple outline.
-	if obj.Border.VisibleLines == style.BorderLinesNone {
-		c.WriteString(fmt.Sprintf("%.2f %.2f %.2f %.2f re S\n", xPt, yPt, wPt, hPt))
+// pdfRoundRectPath returns a closed path for a rectangle whose corners are
+// quarter ellipses of radius rx, ry. With rx=w/2 and ry=h/2 it is an ellipse.
+func pdfRoundRectPath(x, y, w, h, rx, ry float64) string {
+	const k = 0.5523 // Bezier approximation of a quarter circle
+	cx, cy := rx*(1-k), ry*(1-k)
+	r, t := x+w, y+h
+	var sb strings.Builder
+	line := func(px, py float64) {
+		if rx*2 != w || ry*2 != h { // an ellipse has no straight sides
+			fmt.Fprintf(&sb, "%.4f %.4f l ", px, py)
+		}
 	}
+	curve := func(x1, y1, x2, y2, x3, y3 float64) {
+		fmt.Fprintf(&sb, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x1, y1, x2, y2, x3, y3)
+	}
+	fmt.Fprintf(&sb, "%.4f %.4f m ", x+rx, t)
+	line(r-rx, t)
+	curve(r-cx, t, r, t-cy, r, t-ry)
+	line(r, y+ry)
+	curve(r, y+cy, r-cx, y, r-rx, y)
+	line(x+rx, y)
+	curve(x+cx, y, x, y+cy, x, y+ry)
+	line(x, t-ry)
+	curve(x, t-cy, x+cx, t, x+rx, t)
+	sb.WriteString("h")
+	return sb.String()
 }
 
 // renderPolyPath draws a polyline or polygon path in PDF.

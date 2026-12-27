@@ -49,6 +49,9 @@ type Reader struct {
 	// seenFirstChild tracks whether NextChild has been called at least once
 	// for the current element.
 	seenFirstChild bool
+
+	// err is the first XML error met while reading inside an element.
+	err error
 }
 
 type readerState struct {
@@ -79,6 +82,23 @@ func NewReaderWithPassword(r io.Reader, password string) (*Reader, bool, error) 
 		return nil, false, err
 	}
 	return NewReader(plain), encrypted, nil
+}
+
+// Err returns the first XML error met by NextChild, ReadInnerText, SkipElement
+// or FinishChild, or nil. NextChild returns ("", false) both at the end of the
+// element and on malformed input; callers use Err to tell the two apart.
+func (r *Reader) Err() error { return r.err }
+
+// setErr records err unless an earlier error is already recorded. The document
+// ending inside an open element is an unexpected EOF.
+func (r *Reader) setErr(err error) error {
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	if r.err == nil {
+		r.err = err
+	}
+	return err
 }
 
 // ReadObjectHeader reads the next XML start element and returns its type name.
@@ -188,6 +208,7 @@ func (r *Reader) NextChild() (typeName string, ok bool) {
 	for {
 		tok, err := r.dec.Token()
 		if err != nil {
+			_ = r.setErr(err)
 			r.done = true
 			return "", false
 		}
@@ -272,6 +293,7 @@ func (r *Reader) ReadInnerText() string {
 	for depth > 0 {
 		tok, err := r.dec.Token()
 		if err != nil {
+			_ = r.setErr(err)
 			break
 		}
 		switch t := tok.(type) {
@@ -309,7 +331,7 @@ func (r *Reader) skipRemainingContent() error {
 	for depth > 0 {
 		tok, err := r.dec.Token()
 		if err != nil {
-			return err
+			return r.setErr(err)
 		}
 		switch tok.(type) {
 		case xml.StartElement:

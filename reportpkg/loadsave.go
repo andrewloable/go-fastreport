@@ -131,14 +131,23 @@ func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error 
 		return fmt.Errorf("report.LoadFrom: empty or invalid FRX document")
 	}
 
+	var err error
 	switch typeName {
 	case "Report":
-		return r.deserializeReportBody(rdr, baseDir)
+		err = r.deserializeReportBody(rdr, baseDir)
 	case "inherited":
-		return r.loadInherited(rdr, baseDir)
+		err = r.loadInherited(rdr, baseDir)
 	default:
 		return fmt.Errorf("report.LoadFrom: expected root element 'Report' or 'inherited', got %q", typeName)
 	}
+	if err != nil {
+		return err
+	}
+	// NextChild cannot report malformed XML itself, so check it here.
+	if rdr.Err() != nil {
+		return fmt.Errorf("report.LoadFrom: %w", rdr.Err())
+	}
+	return nil
 }
 
 // deserializeReportBody reads the attributes and child elements of a <Report>

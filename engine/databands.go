@@ -72,16 +72,9 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			continue
 		}
 
-		db.SetRowNo(db.RowNo() + 1)
-		db.SetAbsRowNo(e.absRowNo)
-		e.absRowNo++
+		e.nextRow(db, db.RowNo()+1)
 		db.SetIsFirstRow(isFirstRow)
 		db.SetIsLastRow(isLastRow)
-		// Sync Row# / AbsRow# system variables so [Row#] expressions evaluate
-		// correctly. Mirrors RunDataBandFull which calls e.syncRowVariables()
-		// after every row increment (databands.go RunDataBandFull lines 348-349).
-		e.rowNo = db.RowNo()
-		e.syncRowVariables()
 
 		// Accumulate aggregate totals for this row, filtering by the current
 		// data band name so only totals whose Evaluator matches accumulate.
@@ -230,6 +223,22 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 	}
 }
 
+// nextRow starts a data row of db: rowNo is its number in the current block,
+// the absolute number continues from the band's previous row. Both are
+// published as Row# and AbsRow#. Mirrors C# dataBand.AbsRowNo++ together with
+// ReportEngine.AbsRowNo, which returns the number of the current band.
+func (e *ReportEngine) nextRow(db *band.DataBand, rowNo int) {
+	if e.absRows == nil {
+		e.absRows = make(map[*band.DataBand]int)
+	}
+	e.absRows[db]++
+	db.SetRowNo(rowNo)
+	db.SetAbsRowNo(e.absRows[db])
+	e.rowNo = rowNo
+	e.absRowNo = e.absRows[db]
+	e.syncRowVariables()
+}
+
 // RunDataBandFull runs a DataBand with a data source.
 // It calls ds.First(), iterates all rows (up to db.MaxRows()), shows header/
 // data/footer bands, and leaves the data source positioned before the last row.
@@ -361,14 +370,10 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 			continue
 		}
 
-		db.SetRowNo(db.RowNo() + 1)
-		db.SetAbsRowNo(e.absRowNo)
-		e.absRowNo++
+		e.nextRow(db, db.RowNo()+1)
 		db.SetIsFirstRow(isFirstRow)
 		db.SetIsLastRow(isLastRow)
 		rowNo++
-		e.rowNo = db.RowNo()
-		e.syncRowVariables()
 
 		// Inject the current data source row into the report's Calc evaluator.
 		if e.report != nil {
@@ -765,9 +770,8 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 			}
 			e.hierarchyRowNo = rowLabel
 
-			db.SetRowNo(row.idx + 1)
-			db.SetAbsRowNo(e.absRowNo)
-			e.absRowNo++
+			// C# ShowHierarchy: RowNo counts the rows of one level.
+			e.nextRow(db, nth+1)
 
 			if e.report != nil {
 				e.report.SetCalcContext(fullDS)

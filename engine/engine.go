@@ -68,8 +68,11 @@ type ReportEngine struct {
 	// rowNo is the current data row number within the current data band (1-based).
 	rowNo int
 
-	// absRowNo is the absolute row number across all data bands (1-based).
+	// absRowNo is the absolute row number of the current data band (1-based).
 	absRowNo int
+
+	// absRows holds the number of rows each data band has printed in this pass.
+	absRows map[*band.DataBand]int
 
 	// hierarchyLevel is the nesting depth in hierarchical reports.
 	hierarchyLevel int
@@ -297,7 +300,8 @@ func (e *ReportEngine) TotalPages() int { return e.GetLogicalTotalPages() }
 // RowNo returns the current data row number within the current data band (1-based).
 func (e *ReportEngine) RowNo() int { return e.rowNo }
 
-// AbsRowNo returns the absolute data row number across all bands (1-based).
+// AbsRowNo returns the absolute row number of the current data band (1-based).
+// Unlike RowNo it is not reset by groups or master rows.
 func (e *ReportEngine) AbsRowNo() int { return e.absRowNo }
 
 // FinalPass returns true when the engine is in the second (double) pass.
@@ -581,6 +585,7 @@ var prepareToFirstPassHook = func(e *ReportEngine, appendMode bool) error {
 			e.preparedPages.Clear()
 		}
 	}
+	e.absRows = nil
 	e.isFirstReportPage = true
 	e.hierarchyLevel = 1
 	e.freeSpace = e.pageHeight
@@ -606,6 +611,7 @@ var prepareToSecondPassHook = func(e *ReportEngine) error {
 	e.curColumn = 0
 	e.rowNo = 1
 	e.absRowNo = 1
+	e.absRows = nil
 	e.freeSpace = e.pageHeight
 	// Mirror C# PrepareToSecondPass: clear totals, deferred objects, first-pass output.
 	e.deferredObjects = nil

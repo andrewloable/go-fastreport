@@ -299,3 +299,33 @@ func TestFlow_PrintIfDetailEmpty_ThreeLevels(t *testing.T) {
 		ParentColumns: []string{"Name"}, ChildColumns: []string{"CName"}})
 	wantFlow(t, r, "p2 c3 s3")
 }
+
+// ── Row numbers (ivs.5) ───────────────────────────────────────────────────────
+
+func TestFlow_AbsRowNumber(t *testing.T) {
+	const text = "[Row#]/[AbsRow#]"
+	rows := [][]any{{"a"}, {"a"}, {"b"}}
+
+	ds := flowDS(t, "A", "G", rows...)
+	r := flowReport(flowDataBand("D", text, ds), ds)
+	r.DoublePass = true // the counters restart in the second pass
+	wantFlow(t, r, "1/1 2/2 3/3")
+
+	ds = flowDS(t, "A", "G", rows...)
+	wantFlow(t, flowReport(flowGroup("G", "[A.G]", nil, flowDataBand("D", text, ds)), ds), "G:a 1/1 2/2 G:b 1/3")
+
+	// AbsRow# counts the rows of its own band (C# curBand.AbsRowNo).
+	master, child, rel := flowMasterDetail(t)
+	db := flowDataBand("M", "[P.ID]:"+text, master)
+	db.Objects().Add(flowDataBand("D", text, child))
+	r = flowReport(db, master, child)
+	r.Dictionary().AddRelation(rel)
+	wantFlow(t, r, "p1:1/1 1/1 p2:2/2 1/2 2/3")
+
+	// Down-then-across columns print all rows from one call.
+	ds = flowDS(t, "A", "G", rows...)
+	db = flowDataBand("D", text, ds)
+	_ = db.Columns().SetCount(2)
+	db.Columns().Layout = band.ColumnLayoutDownThenAcross
+	wantFlow(t, flowReport(db, ds), "1/1 2/2 3/3")
+}

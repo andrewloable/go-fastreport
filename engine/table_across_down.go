@@ -321,7 +321,7 @@ func (e *ReportEngine) populateAcrossThenDownSlice(
 					absLeft := originX + cg.xShift + colX[ci]
 					absTop := rowTopInSlice(ri)
 
-					cellText := e.evalTextObject(&cell.TextObject)
+					cellText, cellValue := e.evalTextObject(&cell.TextObject)
 					cellFill := colorFromFill(cell.Fill())
 					textColor := cell.TextColor()
 					if textColor.A == 0 {
@@ -336,6 +336,7 @@ func (e *ReportEngine) populateAcrossThenDownSlice(
 						Width:         cellW,
 						Height:        cellH,
 						Text:          cellText,
+						Value:         cellValue,
 						BlobIdx:       -1,
 						Font:          cell.Font(),
 						TextColor:     textColor,

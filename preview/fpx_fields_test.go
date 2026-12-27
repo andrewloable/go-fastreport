@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
@@ -41,6 +42,10 @@ func fill(t *testing.T, v reflect.Value) {
 			fill(t, v.Field(i))
 		}
 	case reflect.Interface:
+		if v.NumMethod() == 0 { // Value any
+			v.Set(reflect.ValueOf(1.5))
+			return
+		}
 		var f style.Fill = &style.LinearGradientFill{Angle: 45}
 		v.Set(reflect.ValueOf(f))
 	default:
@@ -83,6 +88,22 @@ func TestFPX_KeepsAllFields(t *testing.T) {
 	diff("PreparedPage", *got, *want)
 	diff("PreparedBand", *got.Bands[0], *want.Bands[0])
 	diff("PreparedObject", got.Bands[0].Objects[0], want.Bands[0].Objects[0])
+}
+
+func TestFPX_KeepsValueTypes(t *testing.T) {
+	values := []any{nil, int64(5), 2.5, time.Date(2024, 3, 5, 14, 7, 9, 0, time.UTC)}
+	pp := preview.New()
+	pp.AddPage(1, 1, 1)
+	band := &preview.PreparedBand{Name: "b"}
+	for _, v := range values {
+		band.Objects = append(band.Objects, preview.PreparedObject{Value: v})
+	}
+	_ = pp.AddBand(band)
+	for i, o := range saveLoad(t, pp).GetPage(0).Bands[0].Objects {
+		if o.Value != values[i] {
+			t.Errorf("got %#v, want %#v", o.Value, values[i])
+		}
+	}
 }
 
 func TestFPX_FillTypesAndMissingBorderLines(t *testing.T) {

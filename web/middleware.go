@@ -8,7 +8,6 @@ import (
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/html"
-	imgexport "github.com/andrewloable/go-fastreport/export/image"
 	"github.com/andrewloable/go-fastreport/export/pdf"
 	"github.com/andrewloable/go-fastreport/preview"
 )
@@ -118,11 +117,7 @@ func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *Hand
 
 	case FormatImage:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			exp := imgexport.NewExporter()
-			for _, o := range opts.ImageOpts {
-				o(exp)
-			}
-			applyQueryPageRange(&exp.ExportBase, r)
+			exp := newImageExporter(r, opts.ImageOpts)
 			serve(w, r, "image/png", attachmentName(opts, "report.png"), opts.ErrorHandler,
 				func(out io.Writer) error { return exp.Export(pp, out) })
 		})

@@ -12,6 +12,10 @@ import (
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+type discardCloser struct{ io.Writer }
+
+func (discardCloser) Close() error { return nil }
+
 func buildBenchPages(pages, bandsPerPage int) *preview.PreparedPages {
 	pp := preview.New()
 	for p := 0; p < pages; p++ {
@@ -104,6 +108,7 @@ func BenchmarkImageExport_5Pages_10Bands(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		exp := imgexport.NewExporter()
+		exp.PageWriter = func(int) (io.WriteCloser, error) { return discardCloser{io.Discard}, nil }
 		if err := exp.Export(pp, io.Discard); err != nil {
 			b.Fatal(err)
 		}

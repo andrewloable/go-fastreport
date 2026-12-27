@@ -46,20 +46,29 @@ func PDFHandler(pp *preview.PreparedPages, filename string) http.Handler {
 	})
 }
 
-// ImageHandler returns an http.Handler that exports pages of pp as PNG images.
+// ImageHandler returns an http.Handler that exports pages of pp as one PNG image.
+// Several pages are combined vertically, because a response can hold one image only.
 //
 // Query parameter "pages" (optional): page range string.
 // Content-Type is set to "image/png".
 func ImageHandler(pp *preview.PreparedPages, opts ...ImageOption) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		exp := imgexport.NewExporter()
-		for _, opt := range opts {
-			opt(exp)
-		}
-		applyQueryPageRange(&exp.ExportBase, r)
-
+		exp := newImageExporter(r, opts)
 		serve(w, r, "image/png", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
+}
+
+// newImageExporter returns the exporter for an image response: PNG, with all
+// selected pages in one image.
+func newImageExporter(r *http.Request, opts []ImageOption) *imgexport.Exporter {
+	exp := imgexport.NewExporter()
+	exp.Format = imgexport.ImageFormatPNG
+	for _, opt := range opts {
+		opt(exp)
+	}
+	exp.SeparateFiles = false
+	applyQueryPageRange(&exp.ExportBase, r)
+	return exp
 }
 
 // serve runs export into a buffer and sends the result, so that a failing export

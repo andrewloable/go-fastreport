@@ -4,6 +4,7 @@ package image
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -62,9 +63,9 @@ const DefaultDPI = 96
 // Exporter renders each PreparedPage as an image in the configured format.
 // Supported formats: PNG, JPEG, GIF, BMP, TIFF.
 //
-// When SeparateFiles is true (default), each page is encoded and written to
-// the output writer in sequence. When SeparateFiles is false, all pages are
-// combined into one tall image and written in Finish. Multi-frame TIFF (when
+// When SeparateFiles is true (default), each page is a separate image: set
+// PageWriter to export more than one page. When SeparateFiles is false, all pages
+// are combined into one tall image and written in Finish. Multi-frame TIFF (when
 // Format==ImageFormatTIFF && MultiFrameTiff==true) writes all frames as a
 // single multi-page TIFF stream.
 //
@@ -101,6 +102,12 @@ type Exporter struct {
 	// Mirrors C# ImageExport.SeparateFiles (ImageExport.cs line 104).
 	SeparateFiles bool
 
+	// PageWriter, when set, opens the output of each page when SeparateFiles is
+	// true; the io.Writer passed to Export then stays unused. page counts the
+	// exported pages from 1. The exporter closes the writer after the page.
+	// Without PageWriter, separate images can be exported for one page only.
+	PageWriter func(page int) (io.WriteCloser, error)
+
 	// MultiFrameTiff produces a multi-page TIFF when Format==ImageFormatTIFF.
 	// Default is false.
 	// Mirrors C# ImageExport.MultiFrameTiff (ImageExport.cs line 169).
@@ -135,6 +142,9 @@ type Exporter struct {
 	w   io.Writer
 	pp  *preview.PreparedPages
 
+	// pageNumber counts the pages passed to PageWriter.
+	pageNumber int
+
 	// curPage is the canvas for the page currently being rendered.
 	curPage *image.RGBA
 
@@ -168,7 +178,8 @@ func NewExporter() *Exporter {
 }
 
 // Export writes each page of pp as an image to w in the configured format.
-// When SeparateFiles is true (default), pages are encoded and written sequentially.
+// When SeparateFiles is true (default), each page goes to its own PageWriter output;
+// without PageWriter, w receives the image and selecting several pages is an error.
 // When SeparateFiles is false, all pages are combined into one image.
 // When Format==ImageFormatTIFF && MultiFrameTiff==true, a multi-frame TIFF is written.
 func (e *Exporter) Export(pp *preview.PreparedPages, w io.Writer) error {
@@ -186,6 +197,12 @@ func (e *Exporter) Export(pp *preview.PreparedPages, w io.Writer) error {
 func (e *Exporter) Start() error {
 	e.combinedPages = nil
 	e.tiffFrames = nil
+	e.pageNumber = 0
+	multiFrame := e.Format == ImageFormatTIFF && e.MultiFrameTiff
+	if n := len(e.Pages()); n > 1 && e.SeparateFiles && !multiFrame && e.PageWriter == nil {
+		return fmt.Errorf("image export: %d pages cannot be written as separate images to one writer: "+
+			"set PageWriter, set SeparateFiles=false to combine the pages, or select one page with PageRange", n)
+	}
 	return nil
 }
 
@@ -1405,11 +1422,17 @@ func (e *Exporter) ExportPageEnd(pg *preview.PreparedPage) error {
 	}
 
 	// Separate files (default): encode and write immediately.
-	if err := e.encodeImage(e.w, e.curPage); err != nil {
+	img := e.curPage
+	e.curPage = nil
+	if e.PageWriter == nil {
+		return e.encodeImage(e.w, img)
+	}
+	e.pageNumber++
+	w, err := e.PageWriter(e.pageNumber)
+	if err != nil {
 		return err
 	}
-	e.curPage = nil
-	return nil
+	return errors.Join(e.encodeImage(w, img), w.Close())
 }
 
 // renderWatermarkTextOnPage draws watermark text centered on the current canvas.

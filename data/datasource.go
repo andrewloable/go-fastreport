@@ -5,8 +5,12 @@ package data
 import (
 	"cmp"
 	"fmt"
+	"math"
+	"math/big"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -273,8 +277,8 @@ type SortSpec struct {
 }
 
 // SortRows reorders the internal rows slice according to specs.
-// Only string, int64, float64, and bool column values are compared;
-// other types fall back to fmt.Sprintf comparison.
+// nil sorts first, then bools, numbers, times and text; values of any other
+// type are compared by their fmt.Sprint text.
 func (ds *BaseDataSource) SortRows(specs []SortSpec) {
 	if len(specs) == 0 {
 		return
@@ -374,37 +378,98 @@ func (ds *BaseDataSource) MultiSortRows(keys []SortKey) {
 // characters (e.g. â sorts as a variant of 'a'), matching System.String.Compare.
 var unicodeCollator = collate.New(language.Und)
 
-// compareAny compares two values of arbitrary type.
-func compareAny(a, b any) int {
-	switch av := a.(type) {
-	case int:
-		bv, _ := b.(int)
-		return cmp.Compare(av, bv)
-	case int64:
-		bv, _ := b.(int64)
-		return cmp.Compare(av, bv)
-	case float64:
-		bv, _ := b.(float64)
-		return cmp.Compare(av, bv)
-	case float32:
-		bv, _ := b.(float32)
-		return cmp.Compare(av, bv)
+// Groups of sortKey values, in sort order. nil sorts first, as in C#
+// RowComparer.Compare (DataSourceBase.cs:809-812).
+const (
+	sortNil = iota
+	sortBool
+	sortNumber
+	sortTime
+	sortText
+)
+
+// sortKey returns the group a value sorts in and the value to compare within
+// that group. Numbers of any kind become int64, uint64 or float64.
+func sortKey(v any) (int, any) {
+	switch t := v.(type) {
+	case nil:
+		return sortNil, nil
 	case string:
-		bv, _ := b.(string)
-		// Use Unicode collation to match C# culture-sensitive string comparison.
-		// This ensures accented characters (â, é, ö) sort near their base characters.
-		return unicodeCollator.CompareString(av, bv)
-	case bool:
-		if av == b.(bool) {
+		return sortText, t
+	case time.Time:
+		return sortTime, t
+	}
+	switch rv := reflect.ValueOf(v); {
+	case rv.Kind() == reflect.Pointer && rv.IsNil():
+		return sortNil, nil
+	case rv.Kind() == reflect.Bool:
+		return sortBool, rv.Bool()
+	case rv.CanInt():
+		return sortNumber, rv.Int()
+	case rv.CanUint():
+		return sortNumber, rv.Uint()
+	case rv.CanFloat():
+		return sortNumber, rv.Float()
+	}
+	return sortText, fmt.Sprint(v)
+}
+
+// compareAny compares two values of arbitrary type. Values of different groups
+// (see sortKey) are ordered by group, never by their text: comparing 9 and 10 as
+// numbers but both with "1a" as text would give 9 < 10 < "1a" < 9, and a sort
+// needs one consistent order.
+func compareAny(a, b any) int {
+	ga, ka := sortKey(a)
+	gb, kb := sortKey(b)
+	if ga != gb {
+		return cmp.Compare(ga, gb)
+	}
+	switch ga {
+	case sortNil:
+		return 0
+	case sortBool:
+		switch {
+		case ka == kb:
 			return 0
-		}
-		if !av {
+		case kb.(bool):
 			return -1
 		}
 		return 1
-	default:
-		return unicodeCollator.CompareString(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+	case sortNumber:
+		return compareNumbers(ka, kb)
+	case sortTime:
+		return ka.(time.Time).Compare(kb.(time.Time))
 	}
+	// Use Unicode collation to match C# culture-sensitive string comparison.
+	// This ensures accented characters (â, é, ö) sort near their base characters.
+	return unicodeCollator.CompareString(ka.(string), kb.(string))
+}
+
+// compareNumbers compares two int64, uint64 or float64 values. NaN sorts first.
+func compareNumbers(a, b any) int {
+	if x, ok := a.(int64); ok {
+		if y, ok := b.(int64); ok {
+			return cmp.Compare(x, y)
+		}
+	}
+	// No error is possible: all three types are supported.
+	x, _ := toFloat64(a)
+	y, _ := toFloat64(b)
+	if c := cmp.Compare(x, y); c != 0 || math.IsNaN(x) {
+		return c
+	}
+	// Large integers can be equal as float64 and still differ.
+	return exactFloat(a).Cmp(exactFloat(b))
+}
+
+func exactFloat(v any) *big.Float {
+	switch n := v.(type) {
+	case int64:
+		return new(big.Float).SetInt64(n)
+	case uint64:
+		return new(big.Float).SetUint64(n)
+	}
+	return new(big.Float).SetFloat64(v.(float64))
 }
 
 // Verify BaseDataSource satisfies DataSource at compile time.

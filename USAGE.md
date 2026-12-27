@@ -373,7 +373,11 @@ err := ds.Init()
 ```
 
 A root array yields one row per element; a root object becomes a single row.
-`ds.SetHTTPHeaders(...)` applies when `FilePath` is an HTTP URL.
+`ds.SetHTTPHeaders(...)` applies when `SetJSON` is given an HTTP URL.
+
+An http(s) address inside a `.frx` file is not fetched unless you set
+`r.AllowRemoteData = true` before `Load`; `r.LoadWarnings()` names what was
+blocked. Only allow it for report files you trust.
 
 ### XML
 

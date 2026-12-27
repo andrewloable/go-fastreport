@@ -152,6 +152,7 @@ func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error 
 		for i, ds := range r.dictionary.DataSources() {
 			if i >= registered {
 				r.loadedSources[ds] = true
+				r.blockRemoteData(ds)
 			}
 		}
 		r.loadWarnings = append(r.loadWarnings, rdr.Warnings()...)
@@ -279,6 +280,7 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 			return fmt.Errorf("report.LoadFrom: base report %q inherits from itself", basePath)
 		}
 		base = NewReport()
+		base.AllowRemoteData = r.AllowRemoteData
 		base.baseChain = append(slices.Clone(r.baseChain), absPath)
 		if err := base.Load(basePath); err != nil {
 			return fmt.Errorf("report.LoadFrom: load base report %q: %w", basePath, err)
@@ -562,6 +564,16 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 func isURL(s string) bool {
 	s = strings.ToLower(s)
 	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// blockRemoteData removes the address of a loaded data source that would fetch
+// its data from a URL, unless AllowRemoteData is set.
+func (r *Report) blockRemoteData(ds data.DataSource) {
+	if js, ok := ds.(*jsondata.JSONDataSource); ok && isURL(js.JSON()) && !r.AllowRemoteData {
+		js.SetJSON("")
+		r.loadWarnings = append(r.loadWarnings,
+			fmt.Sprintf("JSON data source %q: remote address blocked, see Report.AllowRemoteData", ds.Name()))
+	}
 }
 
 // resolveDataPath makes a relative data file path relative to baseDir, the

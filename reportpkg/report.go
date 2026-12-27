@@ -309,6 +309,13 @@ type Report struct {
 	// C# ref: FastReport.Base/Report.cs SmoothGraphics property.
 	SmoothGraphics bool
 
+	// AllowRemoteData lets a loaded FRX file fetch JSON data from the http(s)
+	// address in its connection string. It is off by default, unlike in C#, so
+	// that opening a report file from someone else cannot make this process send
+	// requests, e.g. to internal services. Set it before Load. It is not part of
+	// the FRX file.
+	AllowRemoteData bool
+
 	// Behaviour flags.
 	ConvertNulls bool
 	DoublePass   bool

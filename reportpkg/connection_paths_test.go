@@ -1,6 +1,8 @@
 package reportpkg
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -69,6 +71,7 @@ func TestLoad_ConnectionURLsAreNotResolved(t *testing.T) {
 		`<XmlDataConnection ConnectionString="XmlFile=http://example.com/a.xml"><TableDataSource Name="X"/></XmlDataConnection>` +
 		`</Dictionary></Report>`})
 	r := NewReport()
+	r.AllowRemoteData = true
 	if err := r.Load(filepath.Join(dir, "r.frx")); err != nil {
 		t.Fatal(err)
 	}
@@ -108,5 +111,34 @@ func TestLoad_InlineCsvTablesKeepReaderBalanced(t *testing.T) {
 	}
 	if len(r.Dictionary().Connections()) != 2 || len(r.Dictionary().Parameters()) != 1 || r.PageCount() != 1 {
 		t.Errorf("connections %d, parameters %d, pages %d", len(r.Dictionary().Connections()), len(r.Dictionary().Parameters()), r.PageCount())
+	}
+}
+
+// A report file must not make the process send requests by itself, also not
+// through its base report.
+func TestLoad_RemoteDataIsOptIn(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.Write([]byte(`[{"A":1}]`))
+	}))
+	defer srv.Close()
+	dir := writeFiles(t, map[string]string{
+		"r.frx": `<Report><Dictionary><JsonDataConnection ConnectionString="Json=` + srv.URL + `"><TableDataSource Name="J"/></JsonDataConnection></Dictionary></Report>`,
+		"c.frx": `<inherited BaseReport="r.frx"/>`,
+	})
+	for _, file := range []string{"r.frx", "c.frx"} {
+		for _, allow := range []bool{false, true} {
+			hits = 0
+			r := NewReport()
+			r.AllowRemoteData = allow
+			if err := r.Load(filepath.Join(dir, file)); err != nil {
+				t.Fatal(err)
+			}
+			err := r.Dictionary().FindDataSourceByName("J").Init()
+			if blocked := err != nil && hits == 0 && len(r.LoadWarnings()) == 1; blocked == allow {
+				t.Errorf("%s, AllowRemoteData=%v: err=%v, %d requests, warnings %q", file, allow, err, hits, r.LoadWarnings())
+			}
+		}
 	}
 }

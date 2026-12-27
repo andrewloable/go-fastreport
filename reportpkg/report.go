@@ -354,6 +354,10 @@ type Report struct {
 	// A page that the inherited report changes is rebuilt from the FRX source of
 	// the base page, so changes made to that page in code are not seen.
 	//
+	// The inherited report takes over objects of the returned report (pages, data
+	// sources, parameters, styles): return a newly loaded Report on every call,
+	// never a cached one that other reports use as well.
+	//
 	// This is the Go equivalent of the C# Report.LoadBaseReport event
 	// (CustomLoadEventArgs.FileName / Report).
 	// C# ref: FastReport.Base/Report.cs line ~1065.

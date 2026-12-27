@@ -176,7 +176,14 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 //
 //   - empty or "all" → PageRangeAll (default)
 //   - a page range string like "1,3-5,7" → PageRangeCustom
+//
+// A range set by the WithPageRange middleware wins; the query is then ignored.
 func applyQueryPageRange(base *export.ExportBase, r *http.Request) {
+	if o, ok := r.Context().Value(ctxKeyPageRange{}).(pageRangeOverride); ok {
+		base.PageRange = o.pr
+		base.PageNumbers = o.pageNumbers
+		return
+	}
 	pages := r.URL.Query().Get("pages")
 	if pages == "" || pages == "all" {
 		base.PageRange = export.PageRangeAll

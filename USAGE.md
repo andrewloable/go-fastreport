@@ -758,7 +758,7 @@ err := exp.Export(r.PreparedPages(), w)   // w is any io.Writer
 | `export/pdf` | `pdf.NewExporter()` | `Title`, `Author`, `Subject`, `Keywords`, `UseCMYK`, `ImageDpi`, `JpegQuality` |
 | `export/image` | `image.NewExporter()` | `Format` (PNG/JPEG/GIF/BMP/TIFF), `ResolutionX/Y`, `Scale`, `SeparateFiles`, `PageWriter`, `MultiFrameTiff`, `BackgroundColor` |
 | `export/xlsx` | `xlsx.NewExporter()` | `SheetName` |
-| `export/csv` | `csv.NewExporter()` | `Separator`, `Quote`, `HeaderRow` |
+| `export/csv` | `csv.NewExporter()` | `Separator`, `HeaderRow`, `EscapeFormulas` (against formulas in cells opened with Excel) |
 | `export/rtf` | `rtf.NewExporter()` | WYSIWYG text frames in twips |
 | `export/svg` | `svg.NewExporter()` | `Title`, `EmbedFonts` |
 

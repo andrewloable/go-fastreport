@@ -9,6 +9,8 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/preview"
@@ -26,11 +28,17 @@ type Exporter struct {
 
 	// Separator is the CSV field delimiter (default ',').
 	Separator rune
-	// Quote is the CSV quoting character (default '"').
+	// Quote is unused: encoding/csv always quotes with '"'. It is kept so that
+	// existing code compiles.
 	Quote rune
 	// HeaderRow controls whether a header row with band and object names
 	// is emitted before data rows (default true).
 	HeaderRow bool
+	// EscapeFormulas protects people who open the file in a spreadsheet program
+	// from formulas in the data. When true, a cell that starts with = + - @, a tab
+	// or a carriage return and is not a number gets a leading apostrophe. Default
+	// is false, which leaves the data unchanged.
+	EscapeFormulas bool
 
 	w      io.Writer
 	cw     *csv.Writer
@@ -73,10 +81,6 @@ func (e *Exporter) Name() string { return "CSV" }
 func (e *Exporter) Start() error {
 	e.cw = csv.NewWriter(e.w)
 	e.cw.Comma = e.Separator
-	// encoding/csv does not expose a Quote field directly;
-	// the standard library always uses '"'. We honour e.Quote for future
-	// compatibility but cannot override the built-in writer's quote character.
-	// If a caller sets a non-default Quote, they should supply their own writer.
 	e.header = e.header[:0]
 	e.pendingRows = e.pendingRows[:0]
 	e.maxCols = 0
@@ -133,7 +137,7 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 		if e.HeaderRow {
 			e.pendingRows = append(e.pendingRows, record)
 		} else {
-			if err := e.cw.Write(record); err != nil {
+			if err := e.write(record); err != nil {
 				return err
 			}
 		}
@@ -150,11 +154,11 @@ func (e *Exporter) Finish() error {
 	if e.HeaderRow && len(e.pendingRows) > 0 {
 		// Pad header to maxCols.
 		hdr := padRow(e.header, e.maxCols)
-		if err := e.cw.Write(hdr); err != nil {
+		if err := e.write(hdr); err != nil {
 			return err
 		}
 		for _, row := range e.pendingRows {
-			if err := e.cw.Write(padRow(row, e.maxCols)); err != nil {
+			if err := e.write(padRow(row, e.maxCols)); err != nil {
 				return err
 			}
 		}
@@ -166,6 +170,21 @@ func (e *Exporter) Finish() error {
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+// write writes one CSV row, with formulas escaped when EscapeFormulas is set.
+func (e *Exporter) write(row []string) error {
+	if e.EscapeFormulas {
+		for i, cell := range row {
+			if cell == "" || !strings.ContainsRune("=+-@\t\r", rune(cell[0])) {
+				continue
+			}
+			if _, err := strconv.ParseFloat(cell, 64); err != nil {
+				row[i] = "'" + cell
+			}
+		}
+	}
+	return e.cw.Write(row)
+}
 
 // collectTextObjects returns all text-bearing objects from a band.
 func collectTextObjects(b *preview.PreparedBand) []preview.PreparedObject {

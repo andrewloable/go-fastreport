@@ -1292,7 +1292,7 @@ func (e *ReportEngine) autoManualBuild(tbl *table.TableObject) *table.TableBase 
 
 	// Print one data column per data source row.
 	dataRowCount := 0
-	for !ds.EOF() {
+	for !ds.EOF() && !e.stopped() {
 		e.report.SetCalcContext(ds)
 
 		// Apply conditional page break before this column (mirrors C# PageBreak() call).
@@ -1989,7 +1989,7 @@ func (e *ReportEngine) autoManualBuildSimpleRowFirst(tbl *table.TableObject) *ta
 	h.PrintColumns()
 
 	// Print data row (row 1) for each DS record.
-	for !iterDS.EOF() {
+	for !iterDS.EOF() && !e.stopped() {
 		e.report.SetCalcContext(iterDS)
 		h.CellTextCellEval = evalCellSkipAgg
 		h.CellObjectEval = objectEval
@@ -2087,7 +2087,7 @@ func (e *ReportEngine) autoManualBuildNestedMasterDetail(tbl *table.TableObject)
 	}
 
 	// Iterate master rows.
-	for !masterDS.EOF() {
+	for !masterDS.EOF() && !e.stopped() {
 		e.report.SetCalcContext(masterDS)
 
 		// Print master rows (e.g. category name, description, spacer).
@@ -2121,7 +2121,7 @@ func (e *ReportEngine) autoManualBuildNestedMasterDetail(tbl *table.TableObject)
 		}
 
 		// Print detail body rows.
-		for !detailIterDS.EOF() {
+		for !detailIterDS.EOF() && !e.stopped() {
 			e.report.SetCalcContext(detailIterDS)
 			h.CellTextCellEval = evalCellSkipAgg
 			h.PrintRow(info.detailBodyRow)
@@ -2608,7 +2608,7 @@ func (e *ReportEngine) autoManualBuildRowFirst(tbl *table.TableObject) *table.Ta
 			advanceBoth()
 		}
 
-		for !rowDS.EOF() {
+		for !rowDS.EOF() && !e.stopped() {
 			h.CellTextEval = evalWithBothDSSkipAgg
 			h.PrintRow(dataRowIdx)
 			for ci := 0; ci < nCols; ci++ {
@@ -2757,7 +2757,7 @@ func (e *ReportEngine) autoManualBuildDataTable(tbl *table.TableObject) *table.T
 		return h.Result()
 	}
 
-	for !ds.EOF() {
+	for !ds.EOF() && !e.stopped() {
 		e.report.SetCalcContext(ds)
 		h.PrintRow(dataRowIdx)
 		for _, col := range cols {

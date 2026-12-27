@@ -677,7 +677,7 @@ func (e *ReportEngine) setKeepSummaryOnDeepestDataBand(pg *reportpkg.ReportPage)
 // runBands iterates a slice of bands, dispatching DataBands and GroupHeaders.
 func (e *ReportEngine) runBands(bands []report.Base) error {
 	for _, b := range bands {
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 		switch v := b.(type) {

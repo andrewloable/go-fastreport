@@ -1,0 +1,234 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/andrewloable/go-fastreport/band"
+	"github.com/andrewloable/go-fastreport/data"
+	"github.com/andrewloable/go-fastreport/object"
+	"github.com/andrewloable/go-fastreport/reportpkg"
+)
+
+// hookDS is a data source of n rows that calls onNext with the number of rows
+// read so far.
+type hookDS struct {
+	*data.BaseDataSource
+	reads  int
+	onNext func(reads int)
+}
+
+func newHookDS(n int) *hookDS {
+	ds := &hookDS{BaseDataSource: data.NewBaseDataSource("T")}
+	ds.SetAlias("T")
+	ds.AddColumn(data.Column{Name: "ID"})
+	ds.AddColumn(data.Column{Name: "Parent"})
+	ds.AddColumn(data.Column{Name: "Group"})
+	for i := 1; i <= n; i++ {
+		ds.AddRow(map[string]any{"ID": i, "Parent": 0, "Group": i / 10})
+	}
+	if err := ds.Init(); err != nil {
+		panic(err)
+	}
+	return ds
+}
+
+func (d *hookDS) Next() error {
+	d.reads++
+	if d.onNext != nil {
+		d.onNext(d.reads)
+	}
+	return d.BaseDataSource.Next()
+}
+
+// stopReport returns a report with a page footer and one data
+// band of the given row height bound to ds, optionally inside a group.
+func stopReport(ds *hookDS, rowHeight float32, grouped bool) (*reportpkg.Report, *band.DataBand) {
+	r := reportpkg.NewReport()
+	pg := reportpkg.NewReportPage()
+	pg.SetName("Page1")
+	r.AddPage(pg)
+
+	ftr := band.NewPageFooterBand()
+	ftr.SetName("PageFooter1")
+	ftr.SetHeight(20)
+	ftr.SetVisible(true)
+	txt := object.NewTextObject()
+	txt.SetName("FooterText")
+	txt.SetWidth(200)
+	txt.SetHeight(20)
+	txt.SetText("[Page] of [TotalPages]")
+	ftr.Objects().Add(txt)
+	pg.SetPageFooter(ftr)
+
+	db := band.NewDataBand()
+	db.SetName("Data1")
+	db.SetHeight(rowHeight)
+	db.SetVisible(true)
+	db.SetDataSource(ds)
+	if grouped {
+		gh := band.NewGroupHeaderBand()
+		gh.SetName("Group1")
+		gh.SetHeight(10)
+		gh.SetVisible(true)
+		gh.SetCondition("[T.Group]")
+		gh.SetData(db)
+		pg.AddBand(gh)
+	} else {
+		pg.AddBand(db)
+	}
+	return r, db
+}
+
+// layoutOf lists the bands and texts of every prepared page.
+func layoutOf(e *ReportEngine) string {
+	var sb strings.Builder
+	for i := 0; i < e.preparedPages.Count(); i++ {
+		fmt.Fprintf(&sb, "page %d\n", i+1)
+		for _, b := range e.preparedPages.GetPage(i).Bands {
+			fmt.Fprintf(&sb, "%s top=%v", b.Name, b.Top)
+			for _, o := range b.Objects {
+				fmt.Fprintf(&sb, " %q", o.Text)
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
+}
+
+func TestRun_ContextCancelStopsRows(t *testing.T) {
+	columns := func(layout band.ColumnLayout) func(*band.DataBand) {
+		return func(db *band.DataBand) {
+			_ = db.Columns().SetCount(2)
+			db.Columns().Layout = layout
+		}
+	}
+	for name, setup := range map[string]func(*band.DataBand){
+		"plain":          func(*band.DataBand) {},
+		"across columns": columns(band.ColumnLayoutAcrossThenDown),
+		"down columns":   columns(band.ColumnLayoutDownThenAcross),
+		"hierarchy": func(db *band.DataBand) {
+			db.SetIDColumn("ID")
+			db.SetParentIDColumn("Parent")
+		},
+		"group": func(*band.DataBand) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ds := newHookDS(200)
+			r, db := stopReport(ds, 20, name == "group")
+			setup(db)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			// Cancel from the third printed row.
+			printed := 0
+			txt := object.NewTextObject()
+			txt.SetName("RowText")
+			txt.SetWidth(50)
+			txt.SetHeight(20)
+			txt.SetText("[Tick()]")
+			db.Objects().Add(txt)
+			seen := map[int]bool{}
+			r.RegisterFunction("Tick", func([]any) (any, error) {
+				seen[db.AbsRowNo()] = true
+				if printed = len(seen); printed == 3 {
+					cancel()
+				}
+				return "x", nil
+			})
+
+			e := New(r)
+			opts := DefaultRunOptions()
+			opts.Context = ctx
+			err := e.Run(opts)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run error = %v, want context.Canceled", err)
+			}
+			if printed != 3 {
+				t.Errorf("%d rows printed, want 3", printed)
+			}
+		})
+	}
+}
+
+func TestRun_ContextCancelInNext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ds := newHookDS(100)
+	ds.onNext = func(reads int) {
+		if reads == 5 {
+			cancel()
+		}
+	}
+	r, _ := stopReport(ds, 20, false)
+	r.DoublePass = true
+	e := New(r)
+	opts := DefaultRunOptions()
+	opts.Context = ctx
+	if err := e.Run(opts); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run error = %v, want context.Canceled", err)
+	}
+	if ds.reads > 6 { // the footer code steps back and forth once
+		t.Errorf("%d rows read after a cancel at row 5", ds.reads)
+	}
+}
+
+// An expression error is not hidden by a cancelled context.
+func TestRun_ExpressionErrorWinsOverCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ds := newHookDS(10)
+	ds.onNext = func(int) { cancel() }
+	r, db := stopReport(ds, 20, false)
+	db.SetVisibleExpression("[NoSuchThing] > 1")
+	e := New(r)
+	opts := DefaultRunOptions()
+	opts.Context = ctx
+	if err := e.Run(opts); err == nil || !strings.Contains(err.Error(), "visible expression") {
+		t.Errorf("Run error = %v, want the expression error", err)
+	}
+}
+
+// A stopped run ends its page and leaves nothing behind that changes the next.
+func TestRun_AfterCancelIsClean(t *testing.T) {
+	run := func(e *ReportEngine, ctx context.Context) error {
+		opts := DefaultRunOptions()
+		opts.Context = ctx
+		return e.Run(opts)
+	}
+	fresh := func() (*hookDS, *ReportEngine) {
+		ds := newHookDS(100)
+		r, db := stopReport(ds, 20, false)
+		db.SetKeepTogether(true)
+		return ds, New(r)
+	}
+	_, want := fresh()
+	if err := run(want, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	ds, e := fresh()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ds.onNext = func(reads int) {
+		if reads == 3 {
+			cancel()
+		}
+	}
+	if err := run(e, ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+	if got := layoutOf(e); !strings.Contains(got, "PageFooter1") {
+		t.Errorf("the stopped page has no footer:\n%s", got)
+	}
+	ds.onNext = nil
+	if err := run(e, context.Background()); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if got := layoutOf(e); got != layoutOf(want) {
+		t.Errorf("second Run differs from a fresh one:\n%s\nwant\n%s", got, layoutOf(want))
+	}
+}

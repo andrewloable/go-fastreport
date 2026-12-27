@@ -328,6 +328,27 @@ func (e *ReportEngine) Aborted() bool { return e.aborted }
 // Abort signals the engine to stop processing after the current band.
 func (e *ReportEngine) Abort() { e.aborted = true }
 
+// cancelled reports whether the run was aborted, failed, or lost its context.
+func (e *ReportEngine) cancelled() bool {
+	return e.aborted || e.ctx != nil && e.ctx.Err() != nil
+}
+
+// stopped reports whether no further rows, bands or pages must be started.
+// Every loop over data checks it.
+func (e *ReportEngine) stopped() bool { return e.cancelled() }
+
+// stopErr returns the error of a stopped run: the first failure, else the
+// cancellation of the context. Abort is not an error.
+func (e *ReportEngine) stopErr() error {
+	if e.runErr != nil {
+		return e.runErr
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return fmt.Errorf("engine cancelled: %w", e.ctx.Err())
+	}
+	return nil
+}
+
 // fail stops the run because of err, from code that has no error result
 // (groups and subreports). Run returns the first such error.
 func (e *ReportEngine) fail(err error) {
@@ -436,6 +457,7 @@ func (e *ReportEngine) runPhase1(resetDataState bool) error {
 	e.date = time.Now()
 	e.aborted = false
 	e.runErr = nil
+	e.knownTotalPages = 0 // left set when a second pass fails
 	e.startReportFired = false
 
 	// Seed system variables into the dictionary before data init.
@@ -490,7 +512,7 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 	// The first pass establishes totalPages; the second pass re-renders the
 	// report with that value known. The first-pass output must be discarded so
 	// that the final PreparedPages contains only the second-pass result.
-	if e.report.DoublePass && !e.aborted {
+	if e.report.DoublePass && !e.cancelled() {
 		e.finalPass = true
 		// Save first-pass total so TotalPages expressions resolve correctly.
 		e.knownTotalPages = e.totalPages
@@ -517,7 +539,7 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 
 		e.knownTotalPages = 0 // reset after second pass
 	}
-	return nil
+	return e.stopErr()
 }
 
 // runFinished fires the OnFinishReport event and enforces the page limit.
@@ -668,7 +690,7 @@ func (e *ReportEngine) runReportPages() error {
 	subreportPages := e.collectAllSubreportPageNames()
 
 	for _, pg := range e.report.Pages() {
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 		if e.pagesLimit > 0 && e.totalPages >= e.pagesLimit {
@@ -701,17 +723,11 @@ func (e *ReportEngine) runReportPages() error {
 				}
 			}
 		}
-		// Honour context cancellation between pages.
-		if e.ctx != nil {
-			if err := e.ctx.Err(); err != nil {
-				return fmt.Errorf("engine cancelled: %w", err)
-			}
-		}
 		if err := e.RunReportPage(pg); err != nil {
 			return err
 		}
 	}
-	return e.runErr
+	return e.stopErr()
 }
 
 // resetPageNumber resets the logical page counter for the second pass.

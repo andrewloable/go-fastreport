@@ -204,7 +204,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 
 	// Step 1: Pre-compute heights for all rows (C# lines 223-227).
 	heights := make([]float32, rowCount)
-	for i := 0; i < rowCount; i++ {
+	for i := 0; i < rowCount && !e.stopped(); i++ {
 		if rp, ok := ds.(rowPositioner); ok {
 			rp.SetCurrentRowNo(saveRow + i)
 		}
@@ -247,7 +247,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 	if maxHeight > e.freeSpace {
 		// Not enough space: render rows down-then-across with column/page breaks.
 		// Mirrors C# lines 338-390.
-		for i := 0; i < rowCount; i++ {
+		for i := 0; i < rowCount && !e.stopped(); i++ {
 			if rp, ok := ds.(rowPositioner); ok {
 				rp.SetCurrentRowNo(saveRow + i)
 			}
@@ -296,7 +296,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 		maxY := e.curY
 		rowNo := 0
 
-		for i := 0; i < rowCount; i++ {
+		for i := 0; i < rowCount && !e.stopped(); i++ {
 			if rp, ok := ds.(rowPositioner); ok {
 				rp.SetCurrentRowNo(saveRow + i)
 			}

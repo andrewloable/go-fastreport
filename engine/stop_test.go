@@ -11,6 +11,7 @@ import (
 	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/object"
+	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/reportpkg"
 )
 
@@ -293,5 +294,116 @@ func TestAbort_Prepare(t *testing.T) {
 	}
 	if n := r.PreparedPages().Count(); n != 1 || !r.Aborted() {
 		t.Errorf("%d pages, Aborted() = %v, want 1 page and true", n, r.Aborted())
+	}
+}
+
+// MaxPages ends the run early, with the pages an unlimited run would start with.
+func TestRun_MaxPagesStopsReading(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		double, grouped     bool
+		runLimit, reportMax int
+		wantTotal           string // [TotalPages] in the page footer
+	}{
+		{name: "run option", runLimit: 2, wantTotal: "0"},
+		{name: "report property", reportMax: 2, wantTotal: "0"},
+		{name: "smallest limit", runLimit: 5, reportMax: 2, wantTotal: "0"},
+		{name: "group", grouped: true, runLimit: 2, wantTotal: "0"},
+		{name: "double pass", double: true, runLimit: 2, wantTotal: "2"},
+		{name: "double pass group", double: true, grouped: true, reportMax: 2, wantTotal: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(limited bool) (*hookDS, *ReportEngine) {
+				ds := newHookDS(1000)
+				r, _ := stopReport(ds, 450, tc.grouped)
+				r.DoublePass = tc.double
+				opts := DefaultRunOptions()
+				if limited {
+					opts.MaxPages, r.MaxPages = tc.runLimit, tc.reportMax
+				}
+				e := New(r)
+				if err := e.Run(opts); err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				return ds, e
+			}
+			ds, e := run(true)
+			if n := e.PreparedPages().Count(); n != 2 {
+				t.Fatalf("%d pages, want 2", n)
+			}
+			if e.TotalPages() != 2 || e.PageNo() != 2 {
+				t.Errorf("after the run: page %d of %d, want 2 of 2", e.PageNo(), e.TotalPages())
+			}
+			if e.Aborted() {
+				t.Error("a page limit is not an abort")
+			}
+			// Grouping reads the whole source once to build the group tree.
+			max := 20
+			if tc.grouped {
+				max += 1000 // sorting and the tree
+				if tc.double {
+					max += 1000
+				}
+			}
+			if ds.reads > max {
+				t.Errorf("%d rows read, want at most %d", ds.reads, max)
+			}
+			_, full := run(false)
+			full.PreparedPages().TrimTo(2)
+			want := layoutOf(full)
+			for _, p := range []string{"1", "2"} {
+				fullTotal := fmt.Sprint(full.TotalPages())
+				if !tc.double {
+					fullTotal = "0"
+				}
+				want = strings.Replace(want, p+" of "+fullTotal, p+" of "+tc.wantTotal, 1)
+			}
+			if got := layoutOf(e); got != want {
+				t.Errorf("got\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// A page printed on the previous one needs no new page, so the limit does not
+// skip it.
+func TestRun_MaxPagesPrintOnPreviousPage(t *testing.T) {
+	r, _ := stopReport(newHookDS(1), 20, false)
+	pg := reportpkg.NewReportPage()
+	pg.SetName("Page2")
+	pg.PrintOnPreviousPage = true
+	db := band.NewDataBand()
+	db.SetName("Data2")
+	db.SetHeight(20)
+	db.SetVisible(true)
+	db.SetDataSource(newHookDS(1))
+	pg.AddBand(db)
+	r.AddPage(pg)
+
+	e := New(r)
+	opts := DefaultRunOptions()
+	opts.MaxPages = 1
+	if err := e.Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := layoutOf(e); !strings.Contains(got, "Data2") {
+		t.Errorf("Data2 is missing:\n%s", got)
+	}
+}
+
+// A footer for the last page only makes no room for itself on an extra page
+// when the limit ends the report.
+func TestRun_MaxPagesLastPageFooter(t *testing.T) {
+	r, _ := stopReport(newHookDS(10), 450, false)
+	r.DoublePass = true
+	r.Pages()[0].PageFooter().SetPrintOn(report.PrintOnLastPage)
+	e := New(r)
+	opts := DefaultRunOptions()
+	opts.MaxPages = 2
+	if err := e.Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := layoutOf(e); !strings.Contains(got, `"2 of 2"`) || e.TotalPages() != 2 {
+		t.Errorf("TotalPages() = %d, want 2; pages:\n%s", e.TotalPages(), got)
 	}
 }

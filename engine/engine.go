@@ -112,6 +112,9 @@ type ReportEngine struct {
 	// called from another goroutine.
 	aborted atomic.Bool
 
+	// limitReached is set when the current pass needs a page beyond pageLimit.
+	limitReached bool
+
 	// runErr is the first error raised where it cannot be returned (see fail).
 	runErr error
 
@@ -340,7 +343,7 @@ func (e *ReportEngine) cancelled() bool {
 
 // stopped reports whether no further rows, bands or pages must be started.
 // Every loop over data checks it.
-func (e *ReportEngine) stopped() bool { return e.cancelled() }
+func (e *ReportEngine) stopped() bool { return e.limitReached || e.cancelled() }
 
 // stopErr returns the error of a stopped run: the first failure, else the
 // cancellation of the context. Abort is not an error.
@@ -510,6 +513,11 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 
 	// Fire ReportFinished after first pass page iteration.
 	e.OnStateChanged(e.report, EngineStateReportFinished)
+
+	// Drop the page past the limit before the pages are counted. C# skips the
+	// second pass when the limit is reached, which leaves TotalPages at 0; here
+	// it runs, with the number of pages that are kept.
+	e.limitPreparedPages()
 
 	// Reset logical page numbers between passes.
 	e.ResetLogicalPageNumber()
@@ -694,12 +702,13 @@ func (e *ReportEngine) runReportPages() error {
 	// Those pages should not be rendered as top-level report pages.
 	// Mirrors C# RunReportPages line 92: page.Subreport == null check.
 	subreportPages := e.collectAllSubreportPageNames()
+	e.limitReached = false
 
 	for _, pg := range e.report.Pages() {
 		if e.stopped() {
 			break
 		}
-		if e.pagesLimit > 0 && e.totalPages >= e.pagesLimit {
+		if limit := e.pageLimit(); limit > 0 && e.totalPages >= limit && !pg.PrintOnPreviousPage {
 			break
 		}
 		// Skip invisible pages (drill-down/detail pages).
@@ -744,32 +753,32 @@ func (e *ReportEngine) resetPageNumber() {
 	e.firstReportPage = 0
 }
 
-// limitPreparedPages enforces the MaxPages limit by trimming both the counter
-// and the actual pages slice so they stay in sync.
-//
-// C# ReportEngine.cs LimitPreparedPages (lines 406-424): applies Report.MaxPages
-// first (lower-priority), then pagesLimit (higher-priority, from RunOptions).
-// The Go port maps RunOptions.MaxPages → pagesLimit and also reads Report.MaxPages
-// directly, matching C# where pagesLimit has better priority.
-func (e *ReportEngine) limitPreparedPages() {
-	// First apply Report.MaxPages (lower priority than RunOptions.MaxPages).
-	// C# lines 408-412: "if (Report.MaxPages > 0) while (PreparedPages.Count > Report.MaxPages) ..."
-	if e.report != nil && e.report.MaxPages > 0 {
-		maxPages := e.report.MaxPages
-		if e.totalPages > maxPages {
-			e.totalPages = maxPages
-			if e.preparedPages != nil {
-				e.preparedPages.TrimTo(maxPages)
-			}
-		}
+// pageLimit returns the maximum number of pages of this run, 0 for no limit:
+// the smaller of RunOptions.MaxPages and Report.MaxPages.
+func (e *ReportEngine) pageLimit() int {
+	limit := e.pagesLimit
+	if e.report != nil && e.report.MaxPages > 0 && (limit <= 0 || e.report.MaxPages < limit) {
+		limit = e.report.MaxPages
 	}
-	// Then apply pagesLimit (higher priority — from RunOptions.MaxPages).
-	// C# lines 414-419: "if (pagesLimit > 0) while (PreparedPages.Count > pagesLimit) ..."
-	if e.pagesLimit > 0 && e.totalPages > e.pagesLimit {
-		e.totalPages = e.pagesLimit
-		if e.preparedPages != nil {
-			e.preparedPages.TrimTo(e.pagesLimit)
-		}
+	return max(limit, 0)
+}
+
+// limitPreparedPages enforces the page limit by trimming the pages, their
+// counter and their logical page numbers, so that they stay in sync.
+// Mirrors C# ReportEngine.LimitPreparedPages (ReportEngine.cs lines 406-424).
+func (e *ReportEngine) limitPreparedPages() {
+	limit := e.pageLimit()
+	if limit == 0 || e.totalPages <= limit {
+		return
+	}
+	e.totalPages = limit
+	if e.preparedPages != nil {
+		e.preparedPages.TrimTo(limit)
+	}
+	e.curPage = min(e.curPage, limit-1)
+	if n := limit - e.firstReportPage; n > 0 && n < len(e.pageNumbers) {
+		e.pageNumbers = e.pageNumbers[:n]
+		e.logicalPageNo = e.pageNumbers[n-1].pageNo
 	}
 }
 

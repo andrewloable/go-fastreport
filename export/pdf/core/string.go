@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf16"
 )
 
 // String is a PDF string object.  It can be rendered either as a
@@ -12,9 +13,10 @@ import (
 // Literal representation:  (Hello\nWorld)
 // Hex representation:      <FEFF00480065006C006C006F>
 //
-// In both cases the string value is first converted to a big-endian UTF-16
-// sequence with a BOM (0xFEFF), matching the behaviour of the original C#
-// implementation.
+// The value is first converted to a big-endian UTF-16 sequence with a BOM
+// (0xFEFF), as in C# PdfString.  The exception is a literal string that is
+// entirely printable ASCII: it is written as-is, which PDF readers decode the
+// same way and which entries such as /Registry require.
 type String struct {
 	// Value is the Go string to be encoded.
 	Value string
@@ -44,19 +46,26 @@ func (s *String) WriteTo(w io.Writer) (int64, error) {
 }
 
 // stringToUTF16BE converts a Go string to a big-endian UTF-16 byte sequence
-// prefixed with the BOM (0xFE, 0xFF).  Each rune occupies exactly two bytes
-// (characters above U+FFFF are truncated to the low 16 bits), matching the
-// original C# char-level conversion.
+// prefixed with the BOM (0xFE, 0xFF).  Characters above U+FFFF become
+// surrogate pairs.
 func stringToUTF16BE(s string) []byte {
 	result := make([]byte, 0, 2+len(s)*2)
 	// BOM
 	result = append(result, 0xFE, 0xFF)
-	for _, r := range s {
-		hi := byte(r >> 8)
-		lo := byte(r & 0xFF)
-		result = append(result, hi, lo)
+	for _, u := range utf16.Encode([]rune(s)) {
+		result = append(result, byte(u>>8), byte(u))
 	}
 	return result
+}
+
+// isPrintableASCII reports whether every byte of s is in 0x20-0x7E.
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			return false
+		}
+	}
+	return true
 }
 
 // writeHexString writes the hex representation of s: <FEFF…>
@@ -75,13 +84,18 @@ func writeHexString(w io.Writer, s string) error {
 
 // writeLiteralString writes the parenthesised representation of s.
 // Bytes below 0x7F are written with special-character escaping; bytes ≥ 0x7F
-// are written as octal escape sequences (\ddd).
+// are written as octal escape sequences (\ddd).  C# PdfString.WriteText writes
+// the escape in decimal, which readers misinterpret; this deviates on purpose.
 func writeLiteralString(w io.Writer, s string) error {
 	if _, err := fmt.Fprint(w, "("); err != nil {
 		return err
 	}
+	data := []byte(s)
+	if !isPrintableASCII(s) {
+		data = stringToUTF16BE(s)
+	}
 	var sb strings.Builder
-	for _, b := range stringToUTF16BE(s) {
+	for _, b := range data {
 		if b < 0x7F {
 			switch b {
 			case '\n':
@@ -105,7 +119,7 @@ func writeLiteralString(w io.Writer, s string) error {
 			}
 		} else {
 			// Octal escape for bytes ≥ 0x7F
-			fmt.Fprintf(&sb, "\\%d", int(b))
+			fmt.Fprintf(&sb, "\\%03o", b)
 		}
 	}
 	if _, err := fmt.Fprint(w, sb.String()); err != nil {

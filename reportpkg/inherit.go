@@ -17,6 +17,9 @@ func (f ReportLoaderFunc) Load(path string) (*Report, error) { return f(path) }
 // Merge rules (mirrors FastReport .NET behaviour):
 //   - Scalar properties (Info, flags, etc.) in the child keep their values;
 //     unset (zero) values fall back to base values.
+//   - Dictionary entries and styles of the base are added unless the child
+//     defines one with the same name.
+//   - The base script is used when the child has none.
 //   - Pages from the base that are NOT present in the child (matched by Name)
 //     are prepended to the child's page list.
 //   - Pages present in both base and child are merged: bands from the base page
@@ -57,6 +60,21 @@ func (r *Report) ApplyBase(base *Report) {
 	}
 	if r.FinishReportEvent == "" {
 		r.FinishReportEvent = base.FinishReportEvent
+	}
+
+	if r.dictionary != nil && base.dictionary != nil {
+		r.dictionary.Merge(base.dictionary)
+	}
+	if r.styles != nil && base.styles != nil {
+		for _, e := range base.styles.All() {
+			if r.styles.Find(e.Name) == nil {
+				r.styles.Add(e)
+			}
+		}
+	}
+	if r.ScriptText == "" && base.ScriptText != "" {
+		r.ScriptText = base.ScriptText
+		r.CompileScripts()
 	}
 
 	// Build lookup of child pages by name.

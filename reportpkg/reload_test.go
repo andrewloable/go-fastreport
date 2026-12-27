@@ -8,7 +8,7 @@ import (
 
 func TestLoad_ReplacesPreviousReport(t *testing.T) {
 	const (
-		reportA = `<Report DoublePass="true"><ScriptText>class A { void M() { } }</ScriptText>` +
+		reportA = `<Report DoublePass="true">` + "<ScriptText>class A {\nprivate void M(object s, EventArgs e) {\n}\n}</ScriptText>" +
 			`<Styles><Style Name="sa"/></Styles><Dictionary><JsonDataConnection Name="ca" ConnectionString="a.json">` +
 			`<TableDataSource Name="da" TableName="x"/></JsonDataConnection><Parameter Name="pa"/><Total Name="ta"/></Dictionary>` +
 			`<ReportPage Name="A1"/><ReportPage Name="A2"/></Report>`
@@ -20,6 +20,9 @@ func TestLoad_ReplacesPreviousReport(t *testing.T) {
 	early := dict.RegisterData([]map[string]any{{"x": 1}}, "Early")
 	if err := r.LoadFromString(reportA); err != nil {
 		t.Fatal(err)
+	}
+	if r.CompiledScript == nil {
+		t.Fatal("script of the first report not compiled")
 	}
 	late := dict.RegisterData([]map[string]any{{"x": 1}}, "Late")
 	r.SetPreparedPages(preview.New())

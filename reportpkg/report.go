@@ -367,6 +367,10 @@ type Report struct {
 	// FRX; the others were registered by the application and survive a reload.
 	loadedSources map[data.DataSource]bool
 
+	// baseChain holds the absolute paths of the base reports being loaded, down
+	// to and including this one. It is used to detect inheritance cycles.
+	baseChain []string
+
 	// loadWarnings is the result of LoadWarnings.
 	loadWarnings []string
 

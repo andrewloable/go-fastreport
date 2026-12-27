@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
@@ -270,7 +271,15 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		}
 		base = loaded
 	} else {
+		absPath, err := filepath.Abs(basePath)
+		if err != nil {
+			return fmt.Errorf("report.LoadFrom: base report %q: %w", basePath, err)
+		}
+		if slices.Contains(r.baseChain, absPath) {
+			return fmt.Errorf("report.LoadFrom: base report %q inherits from itself", basePath)
+		}
 		base = NewReport()
+		base.baseChain = append(slices.Clone(r.baseChain), absPath)
 		if err := base.Load(basePath); err != nil {
 			return fmt.Errorf("report.LoadFrom: load base report %q: %w", basePath, err)
 		}
@@ -307,11 +316,14 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 			deserializeStyles(rdr, r.Styles())
 		case "Dictionary":
 			deserializeDictionary(rdr, r.Dictionary(), baseDir)
+		case "ScriptText":
+			r.ScriptText = rdr.ReadInnerText()
 		default:
 			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
+	r.CompileScripts()
 
 	// Merge base report into this (child) report.
 	r.ApplyBase(base)

@@ -267,8 +267,8 @@ func (d *Dictionary) FindTotal(name string) *Total {
 // Dictionary implements the DictionaryLookup interface defined in helper.go.
 var _ DictionaryLookup = (*Dictionary)(nil)
 
-// Merge merges data sources, connections, parameters, and totals from source
-// into this dictionary, skipping any entry whose name already exists.
+// Merge merges data sources, connections, relations, parameters, and totals from
+// source into this dictionary, skipping any entry whose name already exists.
 // Mirrors C# Dictionary.Merge(source) (Dictionary.cs:725-780) — the Go port
 // uses a simple name-deduplication approach instead of the C# clone-and-fixup.
 func (d *Dictionary) Merge(source *Dictionary) {
@@ -304,6 +304,12 @@ func (d *Dictionary) Merge(source *Dictionary) {
 		}
 		if !exists {
 			d.parameters = append(d.parameters, p)
+		}
+	}
+	// Before the totals: a total defined here hides the aggregate of that name too.
+	for _, at := range source.aggregateTotals {
+		if d.FindTotal(at.Name) == nil {
+			d.aggregateTotals = append(d.aggregateTotals, at)
 		}
 	}
 	for _, t := range source.totals {

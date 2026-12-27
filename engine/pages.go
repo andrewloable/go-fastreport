@@ -137,7 +137,9 @@ func (e *ReportEngine) startPage(pg *reportpkg.ReportPage, isFirst bool) {
 //     AddToPreparedPages) OR shows ColumnFooter if no ReportSummary,
 //     then shows PageFooter.
 //   - EndPage (isLast=false): fires PageFinished event, shows PageFooter,
-//     then optionally starts the next page.
+//     then optionally starts the next page. As in C#, the page after the
+//     page limit is still started: it takes the bands that end the run and is
+//     removed by limitPreparedPages.
 //
 // PageFooter and ReportSummary always span the full page width, so curX is
 // reset to 0 before rendering them to prevent the column X offset from
@@ -171,8 +173,10 @@ func (e *ReportEngine) endPage(pg *reportpkg.ReportPage, isLast bool) {
 		// In double-pass reports on the last page, if the footer is LastPage-only,
 		// call ShiftLastPage() instead of showing the band (adds a virtual page entry
 		// so TotalPages accounts for the extra page the footer will occupy).
+		// Not when the page limit ends the report here: no page is added then.
+		atLimit := e.pageLimit() > 0 && e.totalPages >= e.pageLimit()
 		pf := pg.PageFooter()
-		if !e.FirstPass() &&
+		if !e.FirstPass() && !atLimit &&
 			e.knownTotalPages > 0 &&
 			e.curPage == e.knownTotalPages-1 &&
 			pf != nil &&
@@ -183,6 +187,9 @@ func (e *ReportEngine) endPage(pg *reportpkg.ReportPage, isLast bool) {
 			e.showBand(pf)
 		}
 		e.curX = savedX
+		if atLimit {
+			e.limitReached = true
+		}
 	}
 }
 
@@ -682,7 +689,7 @@ func (e *ReportEngine) setKeepSummaryOnDeepestDataBand(pg *reportpkg.ReportPage)
 // runBands iterates a slice of bands, dispatching DataBands and GroupHeaders.
 func (e *ReportEngine) runBands(bands []report.Base) error {
 	for _, b := range bands {
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 		switch v := b.(type) {

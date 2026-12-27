@@ -171,7 +171,7 @@ func TestRunBands_Aborted_StopsEarly(t *testing.T) {
 	pg0 := e.preparedPages.GetPage(0)
 	before := len(pg0.Bands)
 
-	e.aborted = true
+	e.aborted.Store(true)
 	bands := []report.Base{ph}
 	if err := e.runBands(bands); err != nil {
 		t.Fatalf("runBands aborted: %v", err)

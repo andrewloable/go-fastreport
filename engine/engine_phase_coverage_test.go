@@ -70,7 +70,7 @@ func TestRunPhase2_DoublePass_AbortedAfterFirstPass(t *testing.T) {
 	}
 
 	// Verify the engine was aborted but did NOT enter the double-pass block.
-	if !e.aborted {
+	if !e.aborted.Load() {
 		t.Error("expected e.aborted to be true after state-handler abort")
 	}
 	if e.finalPass {
@@ -95,7 +95,7 @@ func TestRunPhase2_DoublePass_AbortedViaAbortCall(t *testing.T) {
 	}
 
 	// Manually abort so that runPhase2's double-pass guard evaluates to false.
-	e.aborted = true
+	e.aborted.Store(true)
 
 	err := e.runPhase2(false)
 	if err != nil {

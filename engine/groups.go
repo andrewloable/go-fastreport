@@ -149,7 +149,7 @@ func (e *ReportEngine) makeGroupTree(groupBand *band.GroupHeaderBand) *groupTree
 			break
 		}
 		rowIdx++
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 	}
@@ -265,7 +265,7 @@ func (e *ReportEngine) showGroupTree(root *groupTreeItem) {
 			item.band.SetIsFirstRow(i == 0)
 			item.band.SetIsLastRow(i == len(root.items)-1)
 			e.showGroupTree(item)
-			if e.aborted {
+			if e.stopped() {
 				break
 			}
 		}

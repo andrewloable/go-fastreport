@@ -5,7 +5,7 @@ Every API named here was compile-checked against this repository, and the
 recipes were run end to end.
 
 If you are an AI agent: read [Non-obvious rules](#non-obvious-rules) first. Most
-failures with this library come from those six rules, not from the API surface.
+failures with this library come from those five rules, not from the API surface.
 
 ```bash
 go get github.com/andrewloable/go-fastreport
@@ -69,7 +69,7 @@ same prepared report can be written to several formats.
 
 ## Non-obvious rules
 
-These are the six things that will bite you. Each was confirmed by running code.
+These are the five things that will bite you. Each was confirmed by running code.
 
 **1. `Report.Prepare()` needs the engine package imported.**
 `reportpkg` does not import `engine` (that would be a cycle); the engine
@@ -258,9 +258,10 @@ gh.AddChild(gf)
 pg.AddBand(gh)                         // add the GROUP, not the data band
 ```
 
-Grouping expects rows already ordered by the group key. Set
-`db.SetSort([]band.SortSpec{{Expression: "[Orders.Region]"}})` if they are not —
-the engine sorts the source before scanning groups.
+The engine sorts the rows by the group key first when `SetCondition` is a plain
+column. Turn that off with `gh.SetSortOrder(band.SortOrderNone)`. A calculated
+key, such as `[Year([Orders.Date])]`, expects rows already in that order.
+`db.SetSort` orders the rows within each group.
 
 Nested groups: `outer.SetNestedGroup(inner)` (or `outer.AddChild(inner)`), with
 the data band attached to the innermost group.
@@ -287,7 +288,7 @@ func reportHandler(tmpl []byte) http.HandlerFunc {
 			return
 		}
 
-		// PrepareWithContext aborts the run when the request is cancelled.
+		// PrepareWithContext stops with ctx's error when the request is cancelled.
 		if err := r.PrepareWithContext(req.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -434,16 +435,18 @@ SQLite ships as a dependency of this library:
 
 ### Custom sources
 
-Implement `data.DataSource`. For grouped reports also implement the cursor-seek
-methods — the engine uses them to jump to each group's first row:
+Implement `data.DataSource` and `Columns`: without it, expressions such as
+`[Orders.Region]` print unevaluated. For grouped reports also implement the
+cursor-seek methods — the engine uses them to jump to each group's first row:
 
 ```go
+func (d *MySource) Columns() []data.Column { return []data.Column{{Name: "Region"}} }
 func (d *MySource) Prior()                 { d.pos-- }
 func (d *MySource) SetCurrentRowNo(n int)  { d.pos = n }
 ```
 
-Without them only the first group renders. Optionally implement
-`data.MultiSortable` to support `SetSort` and group ordering.
+Without them only the first group shows its data. Optionally implement
+`data.Sortable` to support `SetSort` and `data.MultiSortable` for group ordering.
 
 ### Master–detail
 
@@ -565,13 +568,16 @@ Common band properties (all on the embedded `BandBase`): `SetName`,
 Useful `DataBand` properties:
 
 ```go
-db.SetFilter("[Orders.Amount] > 100")                       // row filter expression
+db.SetFilter("[Orders.Amount] > 100")                       // columns, parameters, functions
 db.SetMaxRows(50)                                            // cap rows
 db.SetSort([]band.SortSpec{{Expression: "[Orders.Amount]",
 	Order: band.SortOrderDescending}})
 db.SetPrintIfDSEmpty(true)                                   // print once with no data
 db.Columns().SetCount(3)                                     // multi-column layout
 ```
+
+`SetSort` takes plain columns. On a band outside a group it has no effect on
+`RegisterData` sources: sort the slice before you register it.
 
 ---
 
@@ -872,10 +878,18 @@ wg.Wait()
 state and have no internal locking. Build a new `Report` per request.
 
 Cancellation: `r.PrepareWithContext(ctx)`, or `engine.RunOptions{Context: ctx}`.
-The engine stops after the current band. `r.Abort()` stops a run from another
-goroutine.
+The engine stops after the current band and returns an error for which
+`errors.Is(err, ctx.Err())` holds; `r.PreparedPages()` is not updated.
 
-The test suite runs clean under `go test -race ./...`.
+`r.Abort()` stops a running report from another goroutine. That is not an error:
+`Prepare` returns nil, `r.PreparedPages()` holds the pages made so far, and
+`r.Aborted()` is true until the next run. An `Abort` before the run starts is
+lost, so use a context when that can happen.
+
+`r.MaxPages` stops the run at a page limit, also without an error. With
+`r.DoublePass`, `[TotalPages]` is then the number of pages kept.
+
+CI runs the test suite under `go test -race`.
 
 ---
 
@@ -889,7 +903,9 @@ The test suite runs clean under `go test -race ./...`.
 | Data band prints no rows | alias mismatch, or `RowCount() == 0` | compare `db.DataSourceAlias()` with `ds.Alias()` |
 | Objects or data missing after `Load`, no error | element type not supported, e.g. `MsSqlDataConnection` or plugin objects | print `r.LoadWarnings()`; register the data yourself |
 | Rows appear twice | data band added to both the page and a group | add only the group header to the page |
-| Only the first group renders | custom source missing `SetCurrentRowNo`/`Prior` | implement both |
+| `filter of band …` or `visible expression: …` from `Prepare` | the expression cannot be evaluated, e.g. an unknown name | correct it; test it with `r.Calc` |
+| `[Name]` is printed as is | unknown name, or custom source missing `Columns` | check the name with `r.Calc`; implement `Columns` |
+| Only the first group shows data | custom source missing `SetCurrentRowNo`/`Prior` | implement both |
 | `[TotalPages]` renders `0` | single-pass run | set `r.DoublePass = true` |
 | Total renders empty | registered with `AddTotal` | use `AddAggregateTotal` |
 | Objects crammed top-left | millimetre values used as pixels | multiply by `units.Millimeters` |
@@ -905,9 +921,17 @@ run.
 
 ## Known limitations
 
-- **`.frx` scripts are not executed.** C#/VB `ScriptText` is preserved for
-  round-tripping but not run. Port script logic to `r.RegisterFunction` or to
-  the `OnStartReport` / `OnFinishReport` callbacks.
+- **`.frx` scripts run only in small part.** Of a C# `ScriptText`, the engine runs
+  `BeforePrint` handlers of data, group, header/footer and child bands (they can
+  set class fields, which texts show as `[field]`), `BeforePrint` handlers of
+  matrix cells (the cell's `Text`, and `Fill` and `Visible` of shapes in it), and
+  functions used as a sort key in a group. Common `ManualBuild` table loops are
+  recognised. Methods must be `private`; statements are assignments, `if`,
+  `return` and `List`/`Hashtable` `Add`. Everything else is skipped without an
+  error: other events and objects, loops, `+=`, and VB. Do not use `else`: its
+  block runs whatever the condition. Port such logic to
+  `r.RegisterFunction`, the `OnStartReport` / `OnFinishReport` callbacks or
+  `TableObject.ManualBuild`.
 - **Interactive features are inert.** Drill-down, hyperlink navigation, and
   dialog pages exist in the object model but there is no preview UI.
 - **PDF image resampling.** `ImageDpi` and `JpegQuality` are stored for

@@ -3,6 +3,7 @@ package reportpkg
 import (
 	"io"
 	"strings"
+	"sync/atomic"
 
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/export"
@@ -412,7 +413,8 @@ type Report struct {
 	// aborted is set to true when Abort() is called; the engine checks this
 	// to stop processing.
 	// Mirrors C# Report.aborted field (Report.cs line 247).
-	aborted bool
+	// It is atomic because Abort may be called from another goroutine.
+	aborted atomic.Bool
 
 	// isParameterChanged tracks whether SetParameterValue has been called
 	// since the last run, which affects IsPrepared.
@@ -757,17 +759,19 @@ func (r *Report) ObjectNames() []string {
 
 // ── Report.cs additional methods ──────────────────────────────────────────────
 
-// Abort signals the report to stop processing.
+// Abort stops the running report after the current band. Prepare then returns
+// no error and PreparedPages holds the pages made so far. It may be called from
+// another goroutine; it has no effect on a run that has not started yet.
 // Mirrors C# Report.Abort() (Report.cs line 1745).
-func (r *Report) Abort() { r.aborted = true }
+func (r *Report) Abort() { r.aborted.Store(true) }
 
-// Aborted returns true if Abort() has been called.
+// Aborted returns true if Abort() has been called since the last run started.
 // Mirrors C# Report.Aborted property (Report.cs line 705).
-func (r *Report) Aborted() bool { return r.aborted }
+func (r *Report) Aborted() bool { return r.aborted.Load() }
 
 // SetAborted sets the aborted flag directly (used by the engine).
 // Mirrors C# Report.SetAborted (Report.cs line 1794).
-func (r *Report) SetAborted(v bool) { r.aborted = v }
+func (r *Report) SetAborted(v bool) { r.aborted.Store(v) }
 
 // IsPrepared returns true when prepared pages are available and no parameter
 // change has occurred since the last run.
@@ -859,7 +863,7 @@ func (r *Report) Clear() {
 	r.StartReportEvent = ""
 	r.FinishReportEvent = ""
 	r.BaseReportPath = ""
-	r.aborted = false
+	r.aborted.Store(false)
 	r.isParameterChanged = false
 }
 

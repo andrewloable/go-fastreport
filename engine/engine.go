@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewloable/go-fastreport/band"
@@ -107,8 +108,12 @@ type ReportEngine struct {
 	// startReportFired tracks whether the OnStartReport event has already been fired.
 	startReportFired bool
 
-	// aborted is set to true if the run is cancelled.
-	aborted bool
+	// aborted is set by Abort and fail. It is atomic because Abort may be
+	// called from another goroutine.
+	aborted atomic.Bool
+
+	// limitReached is set when the current pass needs a page beyond pageLimit.
+	limitReached bool
 
 	// runErr is the first error raised where it cannot be returned (see fail).
 	runErr error
@@ -322,11 +327,35 @@ func (e *ReportEngine) HierarchyRowNo() string { return e.hierarchyRowNo }
 // Date returns the date/time snapshot captured at the start of the run.
 func (e *ReportEngine) Date() time.Time { return e.date }
 
-// Aborted returns true if the run has been cancelled.
-func (e *ReportEngine) Aborted() bool { return e.aborted }
+// Aborted returns true if the run was stopped by Abort, Report.Abort or a failure.
+func (e *ReportEngine) Aborted() bool {
+	return e.aborted.Load() || e.report != nil && e.report.Aborted()
+}
 
-// Abort signals the engine to stop processing after the current band.
-func (e *ReportEngine) Abort() { e.aborted = true }
+// Abort signals the engine to stop processing after the current band. It may
+// be called from another goroutine.
+func (e *ReportEngine) Abort() { e.aborted.Store(true) }
+
+// cancelled reports whether the run was aborted, failed, or lost its context.
+func (e *ReportEngine) cancelled() bool {
+	return e.Aborted() || e.ctx != nil && e.ctx.Err() != nil
+}
+
+// stopped reports whether no further rows, bands or pages must be started.
+// Every loop over data checks it.
+func (e *ReportEngine) stopped() bool { return e.limitReached || e.cancelled() }
+
+// stopErr returns the error of a stopped run: the first failure, else the
+// cancellation of the context. Abort is not an error.
+func (e *ReportEngine) stopErr() error {
+	if e.runErr != nil {
+		return e.runErr
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return fmt.Errorf("engine cancelled: %w", e.ctx.Err())
+	}
+	return nil
+}
 
 // fail stops the run because of err, from code that has no error result
 // (groups and subreports). Run returns the first such error.
@@ -334,7 +363,7 @@ func (e *ReportEngine) fail(err error) {
 	if e.runErr == nil {
 		e.runErr = err
 	}
-	e.aborted = true
+	e.aborted.Store(true)
 }
 
 // UnlimitedHeight returns whether the current page has unlimited (dynamic) height.
@@ -434,8 +463,10 @@ func (e *ReportEngine) Run(opts RunOptions) error {
 // runPhase1 initialises data sources and fires the OnStartReport event.
 func (e *ReportEngine) runPhase1(resetDataState bool) error {
 	e.date = time.Now()
-	e.aborted = false
+	e.aborted.Store(false)
+	e.report.SetAborted(false)
 	e.runErr = nil
+	e.knownTotalPages = 0 // left set when a second pass fails
 	e.startReportFired = false
 
 	// Seed system variables into the dictionary before data init.
@@ -483,6 +514,11 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 	// Fire ReportFinished after first pass page iteration.
 	e.OnStateChanged(e.report, EngineStateReportFinished)
 
+	// Drop the page past the limit before the pages are counted. C# skips the
+	// second pass when the limit is reached, which leaves TotalPages at 0; here
+	// it runs, with the number of pages that are kept.
+	e.limitPreparedPages()
+
 	// Reset logical page numbers between passes.
 	e.ResetLogicalPageNumber()
 
@@ -490,7 +526,7 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 	// The first pass establishes totalPages; the second pass re-renders the
 	// report with that value known. The first-pass output must be discarded so
 	// that the final PreparedPages contains only the second-pass result.
-	if e.report.DoublePass && !e.aborted {
+	if e.report.DoublePass && !e.cancelled() {
 		e.finalPass = true
 		// Save first-pass total so TotalPages expressions resolve correctly.
 		e.knownTotalPages = e.totalPages
@@ -517,7 +553,7 @@ func (e *ReportEngine) runPhase2(appendMode bool) error {
 
 		e.knownTotalPages = 0 // reset after second pass
 	}
-	return nil
+	return e.stopErr()
 }
 
 // runFinished fires the OnFinishReport event and enforces the page limit.
@@ -666,12 +702,13 @@ func (e *ReportEngine) runReportPages() error {
 	// Those pages should not be rendered as top-level report pages.
 	// Mirrors C# RunReportPages line 92: page.Subreport == null check.
 	subreportPages := e.collectAllSubreportPageNames()
+	e.limitReached = false
 
 	for _, pg := range e.report.Pages() {
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
-		if e.pagesLimit > 0 && e.totalPages >= e.pagesLimit {
+		if limit := e.pageLimit(); limit > 0 && e.totalPages >= limit && !pg.PrintOnPreviousPage {
 			break
 		}
 		// Skip invisible pages (drill-down/detail pages).
@@ -701,17 +738,11 @@ func (e *ReportEngine) runReportPages() error {
 				}
 			}
 		}
-		// Honour context cancellation between pages.
-		if e.ctx != nil {
-			if err := e.ctx.Err(); err != nil {
-				return fmt.Errorf("engine cancelled: %w", err)
-			}
-		}
 		if err := e.RunReportPage(pg); err != nil {
 			return err
 		}
 	}
-	return e.runErr
+	return e.stopErr()
 }
 
 // resetPageNumber resets the logical page counter for the second pass.
@@ -722,32 +753,32 @@ func (e *ReportEngine) resetPageNumber() {
 	e.firstReportPage = 0
 }
 
-// limitPreparedPages enforces the MaxPages limit by trimming both the counter
-// and the actual pages slice so they stay in sync.
-//
-// C# ReportEngine.cs LimitPreparedPages (lines 406-424): applies Report.MaxPages
-// first (lower-priority), then pagesLimit (higher-priority, from RunOptions).
-// The Go port maps RunOptions.MaxPages → pagesLimit and also reads Report.MaxPages
-// directly, matching C# where pagesLimit has better priority.
-func (e *ReportEngine) limitPreparedPages() {
-	// First apply Report.MaxPages (lower priority than RunOptions.MaxPages).
-	// C# lines 408-412: "if (Report.MaxPages > 0) while (PreparedPages.Count > Report.MaxPages) ..."
-	if e.report != nil && e.report.MaxPages > 0 {
-		maxPages := e.report.MaxPages
-		if e.totalPages > maxPages {
-			e.totalPages = maxPages
-			if e.preparedPages != nil {
-				e.preparedPages.TrimTo(maxPages)
-			}
-		}
+// pageLimit returns the maximum number of pages of this run, 0 for no limit:
+// the smaller of RunOptions.MaxPages and Report.MaxPages.
+func (e *ReportEngine) pageLimit() int {
+	limit := e.pagesLimit
+	if e.report != nil && e.report.MaxPages > 0 && (limit <= 0 || e.report.MaxPages < limit) {
+		limit = e.report.MaxPages
 	}
-	// Then apply pagesLimit (higher priority — from RunOptions.MaxPages).
-	// C# lines 414-419: "if (pagesLimit > 0) while (PreparedPages.Count > pagesLimit) ..."
-	if e.pagesLimit > 0 && e.totalPages > e.pagesLimit {
-		e.totalPages = e.pagesLimit
-		if e.preparedPages != nil {
-			e.preparedPages.TrimTo(e.pagesLimit)
-		}
+	return max(limit, 0)
+}
+
+// limitPreparedPages enforces the page limit by trimming the pages, their
+// counter and their logical page numbers, so that they stay in sync.
+// Mirrors C# ReportEngine.LimitPreparedPages (ReportEngine.cs lines 406-424).
+func (e *ReportEngine) limitPreparedPages() {
+	limit := e.pageLimit()
+	if limit == 0 || e.totalPages <= limit {
+		return
+	}
+	e.totalPages = limit
+	if e.preparedPages != nil {
+		e.preparedPages.TrimTo(limit)
+	}
+	e.curPage = min(e.curPage, limit-1)
+	if n := limit - e.firstReportPage; n > 0 && n < len(e.pageNumbers) {
+		e.pageNumbers = e.pageNumbers[:n]
+		e.logicalPageNo = e.pageNumbers[n-1].pageNo
 	}
 }
 

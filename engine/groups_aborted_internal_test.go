@@ -72,10 +72,10 @@ func TestMakeGroupTree_AbortedPreset(t *testing.T) {
 	gh.SetData(db)
 
 	// Pre-set aborted so the row loop breaks immediately.
-	e.aborted = true
+	e.aborted.Store(true)
 	e.RunGroup(gh)
 
-	if !e.aborted {
+	if !e.aborted.Load() {
 		t.Error("expected e.aborted to remain true after RunGroup with pre-set abort")
 	}
 }
@@ -103,10 +103,10 @@ func TestShowGroupTree_AbortedPreset(t *testing.T) {
 	root.addItem(child1)
 	root.addItem(child2)
 
-	e.aborted = true
+	e.aborted.Store(true)
 	e.showGroupTree(root)
 
-	if !e.aborted {
+	if !e.aborted.Load() {
 		t.Error("expected e.aborted to remain true after aborted showGroupTree")
 	}
 }

@@ -677,7 +677,7 @@ func TestBandHeight_NoHeightInterface(t *testing.T) {
 // TestRunBands_Aborted covers the e.aborted early-break path.
 func TestRunBands_Aborted(t *testing.T) {
 	e := newBoostEngine(t)
-	e.aborted = true
+	e.aborted.Store(true)
 	b := band.NewPageHeaderBand()
 	b.SetName("AbortedBand")
 	b.SetHeight(10)

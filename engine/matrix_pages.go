@@ -96,7 +96,7 @@ func (e *ReportEngine) splitBandHorizontallyForMatrix(pb *preview.PreparedBand) 
 
 	// Build continuation pages for remaining column groups.
 	startCol := firstEnd
-	for startCol < nCols {
+	for startCol < nCols && !e.stopped() {
 		endCol := startCol
 		usedW := info.fixedWidth
 		for endCol < nCols {
@@ -316,6 +316,9 @@ func (e *ReportEngine) splitMatrixAcrossThenDown(pb *preview.PreparedBand) {
 
 		for cgIdx, cg := range colGroups {
 			if !firstPage {
+				if e.stopped() {
+					return
+				}
 				e.startNewPageForCurrent()
 				if cgIdx == 0 {
 					// First col group of a new row group: capture rowGroupTop from curY

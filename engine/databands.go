@@ -69,6 +69,9 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 			if ds != nil {
 				_ = ds.Next()
 			}
+			if e.stopped() {
+				break
+			}
 			continue
 		}
 
@@ -174,7 +177,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 		if ds != nil {
 			_ = ds.Next()
 		}
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 	}
@@ -310,6 +313,9 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		return err
 	}
 	defer restoreFilter()
+	if db.Filter() != "" && e.stopped() { // the filter did not see every row
+		return nil
+	}
 	ds = db.DataSourceRef()
 	if err := ds.First(); err != nil && err != data.ErrEOF {
 		return err
@@ -359,7 +365,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		// Skip rows without details (C# RunDataBand, ReportEngine.DataBands.cs:93).
 		if e.isDetailEmpty(db) {
 			rowNo++
-			if err := ds.Next(); err != nil || e.aborted {
+			if err := ds.Next(); err != nil || e.stopped() {
 				break
 			}
 			continue
@@ -464,7 +470,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		if err := ds.Next(); err != nil {
 			break // EOF
 		}
-		if e.aborted {
+		if e.stopped() {
 			break
 		}
 	}
@@ -547,7 +553,7 @@ func (e *ReportEngine) completeToNRows(db *band.DataBand, rowCount int) {
 	if e.report != nil {
 		e.report.SetCalcContext(nil)
 	}
-	for i := 0; i < child.CompleteToNRows-rowCount; i++ {
+	for i := 0; i < child.CompleteToNRows-rowCount && !e.stopped(); i++ {
 		completionRowNo := rowCount + i + 1
 		child.SetRowNo(completionRowNo)
 		child.SetAbsRowNo(completionRowNo)
@@ -690,7 +696,7 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 		return nil
 	}
 
-	for i := 0; !ds.EOF(); i++ {
+	for i := 0; !ds.EOF() && !e.stopped(); i++ {
 		idVal, _ := fullDS.GetValue(idCol)
 		parentVal, _ := fullDS.GetValue(parentCol)
 		row := rowSnapshot{idx: i}
@@ -788,6 +794,9 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 				if err := renderRows(kidIndices, level+1, rowLabel); err != nil {
 					return err
 				}
+			}
+			if e.stopped() {
+				return nil
 			}
 		}
 		return nil
@@ -966,7 +975,7 @@ func (e *ReportEngine) isDataBandEmpty(db *band.DataBand) bool {
 	} else if err != nil || ds.EOF() {
 		return !db.PrintIfDSEmpty()
 	}
-	for !ds.EOF() {
+	for !ds.EOF() && !e.stopped() {
 		if !e.isDetailEmpty(db) {
 			return false
 		}

@@ -106,7 +106,7 @@ func (e *ReportEngine) renderManualBuildAcrossThenDown(
 		currentRow = 0 // no fixed rows
 	}
 
-	for currentRow < nRows {
+	for currentRow < nRows && !e.stopped() {
 		// For all row groups after the first, start a new page so that
 		// FreeSpace() returns the full fresh-page height.
 		if !firstRowGroup {
@@ -152,6 +152,9 @@ func (e *ReportEngine) renderManualBuildAcrossThenDown(
 		// get their own fresh page.
 		for cgIdx, cg := range colGroups {
 			if cgIdx > 0 {
+				if e.stopped() {
+					return
+				}
 				e.startNewPageForCurrent()
 			}
 

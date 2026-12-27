@@ -22,7 +22,12 @@ func (e *ReportEngine) applyBandFilter(db *band.DataBand) (restore func(), err e
 	if !ok {
 		full = &bandDataSource{DataSource: orig}
 	}
-	view, err := data.NewFilteredDataSourceFunc(full, func() (bool, error) { return e.evalBandFilter(db) })
+	view, err := data.NewFilteredDataSourceFunc(full, func() (bool, error) {
+		if e.stopped() {
+			return false, nil
+		}
+		return e.evalBandFilter(db)
+	})
 	if err != nil {
 		return func() {}, fmt.Errorf("filter of band %q: %w", db.Name(), err)
 	}

@@ -3,6 +3,8 @@ package data
 import (
 	"fmt"
 	"math"
+	"reflect"
+	"strconv"
 )
 
 // TotalType identifies the aggregate function a Total computes.
@@ -58,18 +60,16 @@ type AggregateTotal struct {
 
 	// internal state
 	sum            float64
+	sumErr         float64 // rounding error lost from sum (Neumaier)
 	count          int
 	minVal         float64
 	maxVal         float64
 	distinctValues map[any]struct{}
 	initialized    bool
 
-	// keep-together snapshot fields (used by StartKeep/EndKeep)
-	keepSum         float64
-	keepCount       int
-	keepMinVal      float64
-	keepMaxVal      float64
-	keepInitialized bool
+	// keepTotal collects the values added between StartKeep and EndKeep;
+	// non-nil while keeping.
+	keepTotal *AggregateTotal
 }
 
 // NewAggregateTotal creates an AggregateTotal with defaults (TotalTypeSum,
@@ -83,9 +83,11 @@ func NewAggregateTotal(name string) *AggregateTotal {
 	}
 }
 
-// Reset clears the accumulated state.
+// Reset clears the accumulated state. Values collected since StartKeep are not
+// part of that state yet and survive, as in C# Total.Clear().
 func (t *AggregateTotal) Reset() {
 	t.sum = 0
+	t.sumErr = 0
 	t.count = 0
 	t.minVal = math.MaxFloat64
 	t.maxVal = -math.MaxFloat64
@@ -95,15 +97,23 @@ func (t *AggregateTotal) Reset() {
 
 // Add accumulates a value into the aggregate.
 // value must be convertible to float64 for numeric aggregates.
+// While keeping, the value only becomes part of Value() at EndKeep.
 func (t *AggregateTotal) Add(value any) error {
 	if value == nil {
 		return nil
+	}
+	if t.keepTotal != nil {
+		return t.keepTotal.Add(value)
 	}
 	switch t.TotalType {
 	case TotalTypeCount:
 		t.count++
 		return nil
 	case TotalTypeCountDistinct:
+		// Values such as []byte cannot be map keys; use their content instead.
+		if !reflect.ValueOf(value).Comparable() {
+			value = fmt.Sprintf("%#v", value)
+		}
 		t.distinctValues[value] = struct{}{}
 		return nil
 	}
@@ -111,7 +121,7 @@ func (t *AggregateTotal) Add(value any) error {
 	if err != nil {
 		return fmt.Errorf("AggregateTotal %q: %w", t.Name, err)
 	}
-	t.sum += f
+	t.addSum(f)
 	t.count++
 	if !t.initialized || f < t.minVal {
 		t.minVal = f
@@ -123,11 +133,46 @@ func (t *AggregateTotal) Add(value any) error {
 	return nil
 }
 
+// addSum adds f to the sum with Neumaier compensated summation.
+func (t *AggregateTotal) addSum(f float64) {
+	s := t.sum + f
+	if math.Abs(t.sum) >= math.Abs(f) {
+		t.sumErr += (t.sum - s) + f
+	} else {
+		t.sumErr += (f - s) + t.sum
+	}
+	t.sum = s
+}
+
+// total returns the compensated sum.
+func (t *AggregateTotal) total() float64 {
+	if math.IsInf(t.sum, 0) {
+		return t.sum // the compensation of an infinite sum is NaN
+	}
+	return t.sum + t.sumErr
+}
+
+// roundSum removes binary rounding noise (0.30000000000000004) from a sum.
+// C# sums decimals exactly. Whole numbers are returned unchanged.
+//
+// ponytail: 15 significant digits is the ceiling for fractional sums (cents are
+// exact below 10 trillion); use a decimal type if more is needed.
+func roundSum(v float64) float64 {
+	if v == math.Trunc(v) {
+		return v
+	}
+	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 15, 64), 64)
+	if err != nil {
+		return v
+	}
+	return r
+}
+
 // Value returns the computed aggregate result.
 func (t *AggregateTotal) Value() any {
 	switch t.TotalType {
 	case TotalTypeSum:
-		return t.sum
+		return roundSum(t.total())
 	case TotalTypeMin:
 		if !t.initialized {
 			return nil
@@ -142,7 +187,7 @@ func (t *AggregateTotal) Value() any {
 		if t.count == 0 {
 			return nil
 		}
-		return t.sum / float64(t.count)
+		return roundSum(t.total() / float64(t.count))
 	case TotalTypeCount:
 		return t.count
 	case TotalTypeCountDistinct:
@@ -152,37 +197,45 @@ func (t *AggregateTotal) Value() any {
 	}
 }
 
-// StartKeep snapshots the current accumulator state into internal keep* fields.
+// StartKeep makes Add collect values separately until EndKeep, so that a page
+// footer printed in between does not include rows that move to the next page.
 // Only page-footer totals (IsPageFooter=true) participate in the keep mechanism.
-// Mirrors C# Total.StartKeep() which early-returns when !IsPageFooter.
+// Mirrors C# Total.StartKeep() which early-returns when !IsPageFooter or already keeping.
 func (t *AggregateTotal) StartKeep() {
-	if !t.IsPageFooter {
+	if !t.IsPageFooter || t.keepTotal != nil {
 		return
 	}
-	t.keepSum = t.sum
-	t.keepCount = t.count
-	t.keepMinVal = t.minVal
-	t.keepMaxVal = t.maxVal
-	t.keepInitialized = t.initialized
+	t.keepTotal = t.Clone()
 }
 
-// EndKeep restores the accumulator state from the snapshot taken by StartKeep.
+// EndKeep merges the values collected since StartKeep into the total.
 // Only page-footer totals (IsPageFooter=true) are affected.
-// Mirrors C# Total.EndKeep() which early-returns when !IsPageFooter.
+// Mirrors C# Total.EndKeep() which early-returns when !IsPageFooter or not keeping.
 func (t *AggregateTotal) EndKeep() {
-	if !t.IsPageFooter {
+	if !t.IsPageFooter || t.keepTotal == nil {
 		return
 	}
-	t.sum = t.keepSum
-	t.count = t.keepCount
-	t.minVal = t.keepMinVal
-	t.maxVal = t.keepMaxVal
-	t.initialized = t.keepInitialized
+	k := t.keepTotal
+	t.keepTotal = nil
+	t.addSum(k.sum)
+	t.sumErr += k.sumErr
+	t.count += k.count
+	if k.initialized {
+		if !t.initialized || k.minVal < t.minVal {
+			t.minVal = k.minVal
+		}
+		if !t.initialized || k.maxVal > t.maxVal {
+			t.maxVal = k.maxVal
+		}
+		t.initialized = true
+	}
+	for v := range k.distinctValues {
+		t.distinctValues[v] = struct{}{}
+	}
 }
 
 // Clone creates a copy of the AggregateTotal with the same configuration
-// but fresh (zero) accumulator state. The keep-together snapshot fields are
-// also reset.
+// but fresh (zero) accumulator state. The clone is not keeping.
 func (t *AggregateTotal) Clone() *AggregateTotal {
 	return &AggregateTotal{
 		Name:                 t.Name,
@@ -194,6 +247,7 @@ func (t *AggregateTotal) Clone() *AggregateTotal {
 		ResetOnReprint:       t.ResetOnReprint,
 		Evaluator:            t.Evaluator,
 		PrintOn:              t.PrintOn,
+		IsPageFooter:         t.IsPageFooter,
 		distinctValues:       make(map[any]struct{}),
 	}
 }

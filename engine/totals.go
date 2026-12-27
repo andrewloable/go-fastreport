@@ -25,6 +25,7 @@ func (e *ReportEngine) initTotals() {
 	// group-footer totals must not be rolled back by keep-together (C# Total.cs).
 	pageFooterBands := e.collectPageFooterBandNames()
 	for _, at := range e.aggregateTotals {
+		at.EndKeep() // a previous run may have stopped while keeping
 		at.Reset()
 		if at.PrintOn != "" {
 			at.IsPageFooter = pageFooterBands[strings.ToLower(at.PrintOn)]
@@ -159,7 +160,7 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 		var val any
 
 		switch at.TotalType {
-		case data.TotalTypeCount, data.TotalTypeCountDistinct:
+		case data.TotalTypeCount:
 			val = 1
 		default:
 			if at.Expression == "" {
@@ -189,6 +190,25 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 					t.Value = at.Value()
 					break
 				}
+			}
+		}
+	}
+}
+
+// endKeepTotals merges the values collected while keeping into the totals and
+// syncs the results to the dictionary so expressions see them.
+//
+// C# ref: TotalCollection.EndKeep
+func (e *ReportEngine) endKeepTotals() {
+	for _, at := range e.aggregateTotals {
+		before := at.Value()
+		at.EndKeep()
+		if at.Value() == before {
+			continue // nothing was kept: a total without rows stays empty
+		}
+		if dict := e.report.Dictionary(); dict != nil {
+			if t := dict.FindTotal(at.Name); t != nil {
+				t.Value = at.Value()
 			}
 		}
 	}

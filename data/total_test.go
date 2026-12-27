@@ -245,20 +245,18 @@ func TestAggregateTotal_StartKeep_EndKeep_Sum(t *testing.T) {
 
 	tot.StartKeep()
 
-	// accumulate more after the snapshot
+	// values added while keeping are held back until EndKeep
 	_ = tot.Add(100)
 	_ = tot.Add(200)
-	// sum=330
 
-	if tot.Value() != 330.0 {
-		t.Errorf("Sum before EndKeep = %v, want 330", tot.Value())
+	if tot.Value() != 30.0 {
+		t.Errorf("Sum before EndKeep = %v, want 30", tot.Value())
 	}
 
 	tot.EndKeep()
 
-	// should be restored to 30
-	if tot.Value() != 30.0 {
-		t.Errorf("Sum after EndKeep = %v, want 30", tot.Value())
+	if tot.Value() != 330.0 {
+		t.Errorf("Sum after EndKeep = %v, want 330", tot.Value())
 	}
 }
 
@@ -273,14 +271,13 @@ func TestAggregateTotal_StartKeep_EndKeep_MinMax(t *testing.T) {
 	tot.StartKeep()
 
 	_ = tot.Add(1)
-	// min=1
-	if tot.Value() != 1.0 {
-		t.Errorf("Min before EndKeep = %v, want 1", tot.Value())
+	if tot.Value() != 3.0 {
+		t.Errorf("Min before EndKeep = %v, want 3", tot.Value())
 	}
 
 	tot.EndKeep()
-	if tot.Value() != 3.0 {
-		t.Errorf("Min after EndKeep = %v, want 3", tot.Value())
+	if tot.Value() != 1.0 {
+		t.Errorf("Min after EndKeep = %v, want 1", tot.Value())
 	}
 }
 
@@ -297,20 +294,19 @@ func TestAggregateTotal_StartKeep_EndKeep_Count(t *testing.T) {
 	_ = tot.Add("c")
 	_ = tot.Add("d")
 	_ = tot.Add("e")
-	// count=5
-	if tot.Value() != 5 {
-		t.Errorf("Count before EndKeep = %v, want 5", tot.Value())
+	if tot.Value() != 2 {
+		t.Errorf("Count before EndKeep = %v, want 2", tot.Value())
 	}
 
 	tot.EndKeep()
-	if tot.Value() != 2 {
-		t.Errorf("Count after EndKeep = %v, want 2", tot.Value())
+	if tot.Value() != 5 {
+		t.Errorf("Count after EndKeep = %v, want 5", tot.Value())
 	}
 }
 
 func TestAggregateTotal_StartKeep_EndKeep_Uninitialized(t *testing.T) {
-	// StartKeep on a fresh total, then add values, then EndKeep should
-	// restore to uninitialized state.
+	// StartKeep on a fresh total: the values added while keeping become the
+	// total's first values at EndKeep.
 	tot := data.NewAggregateTotal("K")
 	tot.TotalType = data.TotalTypeMax
 	tot.IsPageFooter = true // StartKeep/EndKeep only act on page-footer totals
@@ -318,13 +314,59 @@ func TestAggregateTotal_StartKeep_EndKeep_Uninitialized(t *testing.T) {
 	tot.StartKeep()
 
 	_ = tot.Add(42)
-	if tot.Value() != 42.0 {
-		t.Errorf("Max before EndKeep = %v, want 42", tot.Value())
+	if tot.Value() != nil {
+		t.Errorf("Max before EndKeep = %v, want nil", tot.Value())
 	}
 
 	tot.EndKeep()
-	if tot.Value() != nil {
-		t.Errorf("Max after EndKeep = %v, want nil (uninitialized)", tot.Value())
+	if tot.Value() != 42.0 {
+		t.Errorf("Max after EndKeep = %v, want 42", tot.Value())
+	}
+}
+
+func TestAggregateTotal_EndKeep_MergesKeptValues(t *testing.T) {
+	for _, tc := range []struct {
+		typ         data.TotalType
+		before, add []any
+		want        any
+	}{
+		{data.TotalTypeSum, []any{1}, []any{2}, 3.0},
+		{data.TotalTypeAvg, []any{1}, []any{2, 6}, 3.0},
+		{data.TotalTypeMax, []any{-5}, []any{-7}, -5.0},
+		{data.TotalTypeMin, []any{5}, nil, 5.0},
+		{data.TotalTypeCountDistinct, []any{"x"}, []any{"x", "y"}, 2},
+	} {
+		tot := data.NewAggregateTotal("K")
+		tot.TotalType = tc.typ
+		tot.IsPageFooter = true
+		for _, v := range tc.before {
+			_ = tot.Add(v)
+		}
+		tot.StartKeep()
+		for _, v := range tc.add {
+			_ = tot.Add(v)
+		}
+		tot.StartKeep() // already keeping: must not drop the kept values
+		tot.EndKeep()
+		tot.EndKeep() // not keeping: must not merge twice
+		if got := tot.Value(); got != tc.want {
+			t.Errorf("type %d: Value = %v, want %v", tc.typ, got, tc.want)
+		}
+	}
+}
+
+// Reset while keeping (the page footer was printed) must leave the kept values
+// for the next page.
+func TestAggregateTotal_ResetWhileKeeping(t *testing.T) {
+	tot := data.NewAggregateTotal("K")
+	tot.IsPageFooter = true
+	_ = tot.Add(1)
+	tot.StartKeep()
+	_ = tot.Add(2)
+	tot.Reset()
+	tot.EndKeep()
+	if tot.Value() != 2.0 {
+		t.Errorf("Value = %v, want 2", tot.Value())
 	}
 }
 
@@ -342,6 +384,7 @@ func TestAggregateTotal_Clone_CopiesConfig(t *testing.T) {
 	orig.ResetOnReprint = false
 	orig.Evaluator = "DataBand1"
 	orig.PrintOn = "GroupFooter1"
+	orig.IsPageFooter = true
 
 	clone := orig.Clone()
 
@@ -371,6 +414,9 @@ func TestAggregateTotal_Clone_CopiesConfig(t *testing.T) {
 	}
 	if clone.PrintOn != "GroupFooter1" {
 		t.Errorf("Clone PrintOn = %q, want GroupFooter1", clone.PrintOn)
+	}
+	if !clone.IsPageFooter {
+		t.Error("Clone IsPageFooter should be true")
 	}
 }
 
@@ -436,5 +482,54 @@ func TestAggregateTotal_ResetOnReprint_CanBeDisabled(t *testing.T) {
 	tot.ResetOnReprint = false
 	if tot.ResetOnReprint {
 		t.Error("ResetOnReprint should be false after setting")
+	}
+}
+
+// -----------------------------------------------------------------------
+// Sum/Avg precision
+// -----------------------------------------------------------------------
+
+func TestAggregateTotal_SumAvg_NoRoundingNoise(t *testing.T) {
+	tenth := make([]any, 10)
+	for i := range tenth {
+		tenth[i] = 0.1
+	}
+	for _, tc := range []struct {
+		name string
+		typ  data.TotalType
+		add  []any
+		want float64
+	}{
+		{"sum", data.TotalTypeSum, []any{0.1, 0.2}, 0.3},
+		{"sum of tenths", data.TotalTypeSum, tenth, 1},
+		{"cancellation", data.TotalTypeSum, []any{1e16, 0.1, -1e16}, 0.1},
+		{"avg", data.TotalTypeAvg, []any{0.1, 0.2, 0.3}, 0.2},
+		{"large integers", data.TotalTypeSum, []any{int64(9007199254740000), int64(991)}, 9007199254740991},
+		{"large integer avg", data.TotalTypeAvg, []any{int64(9007199254740991)}, 9007199254740991},
+		{"infinity", data.TotalTypeSum, []any{math.Inf(1), 1.5}, math.Inf(1)},
+		{"min is not rounded", data.TotalTypeMin, []any{0.1 + 0.20000000000000001}, 0.1 + 0.20000000000000001},
+		{"max is not rounded", data.TotalTypeMax, []any{1.2345678901234567}, 1.2345678901234567},
+	} {
+		tot := data.NewAggregateTotal("S")
+		tot.TotalType = tc.typ
+		for _, v := range tc.add {
+			_ = tot.Add(v)
+		}
+		if got := tot.Value(); got != tc.want {
+			t.Errorf("%s: Value = %v, want %v", tc.name, got, tc.want)
+		}
+
+		// The same values split over a keep give the same result.
+		kept := tot.Clone()
+		kept.IsPageFooter = true
+		_ = kept.Add(tc.add[0])
+		kept.StartKeep()
+		for _, v := range tc.add[1:] {
+			_ = kept.Add(v)
+		}
+		kept.EndKeep()
+		if got := kept.Value(); got != tc.want {
+			t.Errorf("%s with keep: Value = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

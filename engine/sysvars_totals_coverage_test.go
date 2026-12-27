@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/reportpkg"
 )
@@ -467,5 +468,41 @@ func TestSyncSystemVariables_SetsPageAlias(t *testing.T) {
 	}
 	if pageNumberVal != 4 {
 		t.Errorf("\"PageNumber\" in dict = %v, want 4", pageNumberVal)
+	}
+}
+
+// TestEndKeep_SyncsTotalToDictionary verifies that values added while keeping
+// reach the dictionary at EndKeep, and that a keep left open by one run does
+// not leak into the next.
+func TestEndKeep_SyncsTotalToDictionary(t *testing.T) {
+	r := reportpkg.NewReport()
+	dict := data.NewDictionary()
+	at := data.NewAggregateTotal("KT")
+	at.TotalType = data.TotalTypeCount
+	at.PrintOn = "PF"
+	dict.AddAggregateTotal(at)
+	r.SetDictionary(dict)
+	pg := reportpkg.NewReportPage()
+	pf := band.NewPageFooterBand()
+	pf.SetName("PF")
+	pg.SetPageFooter(pf)
+	r.AddPage(pg)
+
+	e := New(r)
+	e.initTotals()
+	e.StartKeep()
+	e.accumulateTotalsForBand("DB")
+	e.EndKeep()
+	if got := dict.FindTotal("KT").Value; got != 1 {
+		t.Errorf("total after EndKeep = %v, want 1", got)
+	}
+
+	e.StartKeep()
+	e.accumulateTotalsForBand("DB")
+	e = New(r)
+	e.initTotals()
+	e.accumulateTotalsForBand("DB")
+	if got := dict.FindTotal("KT").Value; got != 1 {
+		t.Errorf("total in next run = %v, want 1", got)
 	}
 }

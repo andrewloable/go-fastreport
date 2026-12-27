@@ -252,3 +252,50 @@ func TestFlow_NestedGroupsUnderMaster(t *testing.T) {
 	r.Dictionary().AddRelation(rel)
 	wantFlow(t, r, "p1 G:p1 N:x c1 p2 G:p2 N:x c2 N:y c3 p3")
 }
+
+// ── PrintIfDetailEmpty (ivs.4) ────────────────────────────────────────────────
+
+func TestFlow_PrintIfDetailEmpty(t *testing.T) {
+	const all, onlyC1 = "", `[C.Name] == "c1"`
+	for _, c := range []struct {
+		name           string
+		print, grouped bool
+		filter, want   string
+	}{
+		{"default", false, false, all, "p1 c1 p2 c2 c3"},
+		{"print", true, false, all, "p1 c1 p2 c2 c3 p3"},
+		{"grouped detail", false, true, all, "p1 G:p1 c1 p2 G:p2 c2 c3"},
+		{"filtered detail", false, false, onlyC1, "p1 c1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			master, child, rel := flowMasterDetail(t)
+			db := flowDataBand("M", "[P.ID]", master)
+			db.SetPrintIfDetailEmpty(c.print)
+			detail := flowDataBand("D", "[C.Name]", child)
+			detail.SetFilter(c.filter)
+			if c.grouped {
+				db.Objects().Add(flowGroup("G", "[C.PID]", nil, detail))
+			} else {
+				db.Objects().Add(detail)
+			}
+			r := flowReport(db, master, child)
+			r.Dictionary().AddRelation(rel)
+			wantFlow(t, r, c.want)
+		})
+	}
+}
+
+// A detail band whose own details are all empty is empty as well.
+func TestFlow_PrintIfDetailEmpty_ThreeLevels(t *testing.T) {
+	master, child, rel := flowMasterDetail(t)
+	sub := flowDS(t, "S", "CName,V", []any{"c3", "s3"})
+	db := flowDataBand("M", "[P.ID]", master)
+	detail := flowDataBand("D", "[C.Name]", child)
+	detail.Objects().Add(flowDataBand("S", "[S.V]", sub))
+	db.Objects().Add(detail)
+	r := flowReport(db, master, child, sub)
+	r.Dictionary().AddRelation(rel)
+	r.Dictionary().AddRelation(&data.Relation{Enabled: true, ParentDataSource: child, ChildDataSource: sub,
+		ParentColumns: []string{"Name"}, ChildColumns: []string{"CName"}})
+	wantFlow(t, r, "p2 c3 s3")
+}

@@ -47,17 +47,7 @@ func (e *ReportEngine) applyRelationFilters(parent *band.DataBand, subBands []re
 		}
 
 		// Resolve child data source.
-		childDS := childDB.DataSourceRef()
-		if childDS == nil {
-			// Try resolving by alias (same path as RunDataBandFull).
-			if alias := childDB.DataSourceAlias(); alias != "" {
-				if resolved := dict.FindDataSourceByAlias(alias); resolved != nil {
-					if bds, ok2 := resolved.(band.DataSource); ok2 {
-						childDS = bds
-					}
-				}
-			}
-		}
+		childDS := e.resolveDataSource(childDB)
 		if childDS == nil {
 			continue
 		}

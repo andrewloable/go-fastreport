@@ -452,18 +452,7 @@ func (e *ReportEngine) RunGroup(groupBand *band.GroupHeaderBand) error {
 	}
 
 	// Resolve DataSource from alias if not already bound.
-	if db.DataSourceRef() == nil {
-		if alias := db.DataSourceAlias(); alias != "" {
-			if dict := e.report.Dictionary(); dict != nil {
-				if resolved := dict.FindDataSourceByAlias(alias); resolved != nil {
-					if bandDS, ok := resolved.(band.DataSource); ok {
-						db.SetDataSource(bandDS)
-					}
-				}
-			}
-		}
-	}
-	if db.DataSourceRef() == nil {
+	if e.resolveDataSource(db) == nil {
 		return nil
 	}
 

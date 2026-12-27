@@ -25,8 +25,8 @@ import (
 //   - Relation: Customers.CustomerID -> Orders.CustomerID
 //
 // Expected rendered bands:
-//   - MasterBand x 3 (one per customer)
-//   - DetailBand x 3 (O1+O2 for C1, nothing for C2, O3 for C3)
+//   - MasterBand x 2 (C2 has no details and PrintIfDetailEmpty is false)
+//   - DetailBand x 3 (O1+O2 for C1, O3 for C3)
 func TestRelation_MasterDetail_BasicFiltering(t *testing.T) {
 	// Master: Customers (3 rows)
 	masterDS := data.NewBaseDataSource("Customers")
@@ -101,9 +101,10 @@ func TestRelation_MasterDetail_BasicFiltering(t *testing.T) {
 		}
 	}
 
-	// 3 master rows rendered
-	if bandCounts["MasterBand"] != 3 {
-		t.Errorf("MasterBand count = %d, want 3", bandCounts["MasterBand"])
+	// C# skips a master row without details unless PrintIfDetailEmpty is set
+	// (DataBand.IsDetailEmpty, ReportEngine.DataBands.cs:93).
+	if bandCounts["MasterBand"] != 2 {
+		t.Errorf("MasterBand count = %d, want 2", bandCounts["MasterBand"])
 	}
 	// 3 detail rows rendered (2 for C1 + 0 for C2 + 1 for C3)
 	if bandCounts["DetailBand"] != 3 {

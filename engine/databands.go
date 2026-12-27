@@ -255,19 +255,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	}
 
 	// Resolve data source from Dictionary by alias if not already bound directly.
-	ds := db.DataSourceRef()
-	if ds == nil {
-		if alias := db.DataSourceAlias(); alias != "" {
-			if dict := e.report.Dictionary(); dict != nil {
-				if resolved := dict.FindDataSourceByAlias(alias); resolved != nil {
-					if bandDS, ok := resolved.(band.DataSource); ok {
-						db.SetDataSource(bandDS)
-						ds = bandDS
-					}
-				}
-			}
-		}
-	}
+	ds := e.resolveDataSource(db)
 	if ds == nil {
 		// No explicit DataSource. Mirror C# behaviour: the engine creates a
 		// VirtualDataSource with RowCount=1 and iterates once. If the band's
@@ -363,6 +351,15 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	rowNo := 0
 	for rowNo < rowCount && !ds.EOF() {
 		isLastRow := rowNo == rowCount-1
+
+		// Skip rows without details (C# RunDataBand, ReportEngine.DataBands.cs:93).
+		if e.isDetailEmpty(db) {
+			rowNo++
+			if err := ds.Next(); err != nil || e.aborted {
+				break
+			}
+			continue
+		}
 
 		db.SetRowNo(db.RowNo() + 1)
 		db.SetAbsRowNo(e.absRowNo)
@@ -502,13 +499,11 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		if keepLastRow {
 			e.EndKeep()
 		}
-	} else {
-		if db.PrintIfDSEmpty() {
-			db.SetRowNo(1)
-			db.SetIsFirstRow(true)
-			db.SetIsLastRow(true)
-			e.ShowFullBand(&db.BandBase)
-		}
+	} else if db.PrintIfDSEmpty() && db.IsDatasourceEmpty() {
+		db.SetRowNo(1)
+		db.SetIsFirstRow(true)
+		db.SetIsLastRow(true)
+		e.ShowFullBand(&db.BandBase)
 	}
 
 	// FillUnusedSpace: repeat the child band to fill remaining page space.
@@ -927,40 +922,73 @@ func isSubBand(obj report.Base) bool {
 	return false
 }
 
-// isDetailEmpty checks if all child DataBands of db are empty for the current
-// parent row. Returns true (skip this row) only when PrintIfDetailEmpty is false
-// and every child DataBand's filtered data source has no rows.
-// Mirrors C# DataBand.IsDetailEmpty() (DataBand.cs:575-585).
+// isDetailEmpty returns true when the current row of db must be skipped: it has
+// detail bands, all of them are empty and PrintIfDetailEmpty is false.
+// Mirrors C# DataBand.IsDetailEmpty (DataBand.cs:575-586).
 func (e *ReportEngine) isDetailEmpty(db *band.DataBand) bool {
-	if db.PrintIfDetailEmpty() {
+	subBands := dataBandSubBands(db)
+	if db.PrintIfDetailEmpty() || len(subBands) == 0 {
 		return false
 	}
-	subBands := dataBandSubBands(db)
-	// Only examine direct child DataBands (GroupHeaderBands wrap their own DS).
-	var childDBs []*band.DataBand
-	for _, sb := range subBands {
-		if cdb, ok := sb.(*band.DataBand); ok {
-			childDBs = append(childDBs, cdb)
-		}
-	}
-	if len(childDBs) == 0 {
-		return false // no child DataBands → cannot be detail-empty
-	}
 
-	// Apply relation filters so child DSes are filtered to the current parent row.
+	// Relate the details to the current row.
 	restore := e.applyRelationFilters(db, subBands)
 	defer restore()
 
-	for _, cdb := range childDBs {
-		cds := cdb.DataSourceRef()
-		if cds == nil {
-			continue
+	for _, sb := range subBands {
+		detail, ok := sb.(*band.DataBand)
+		if gh, isGroup := sb.(*band.GroupHeaderBand); isGroup {
+			detail, ok = gh.GroupDataBand(), gh.GroupDataBand() != nil
 		}
-		// Check if filtered child DS has any rows.
-		_ = cds.First()
-		if !cds.EOF() {
-			return false // at least one child DataBand has rows → not empty
+		if ok && !e.isDataBandEmpty(detail) {
+			return false
 		}
 	}
-	return true // all child DataBands are empty
+	return true
+}
+
+// isDataBandEmpty returns true when db would print nothing.
+// Mirrors C# DataBand.IsEmpty (DataBand.cs:588-602).
+func (e *ReportEngine) isDataBandEmpty(db *band.DataBand) bool {
+	if e.resolveDataSource(db) == nil {
+		return e.isDetailEmpty(db) // prints one row, see runDataBandNoDS
+	}
+	restore, err := e.applyBandFilter(db)
+	if err != nil {
+		return false // running the band reports the error
+	}
+	defer restore()
+
+	ds := db.DataSourceRef()
+	if err := ds.First(); err != nil && err != data.ErrEOF {
+		return false // as above
+	} else if err != nil || ds.EOF() {
+		return !db.PrintIfDSEmpty()
+	}
+	for !ds.EOF() {
+		if !e.isDetailEmpty(db) {
+			return false
+		}
+		if ds.Next() != nil {
+			break
+		}
+	}
+	return true
+}
+
+// resolveDataSource returns the data source of db. When none is bound it looks
+// up DataSourceAlias in the report dictionary and binds the result.
+func (e *ReportEngine) resolveDataSource(db *band.DataBand) band.DataSource {
+	if ds := db.DataSourceRef(); ds != nil {
+		return ds
+	}
+	alias := db.DataSourceAlias()
+	if alias == "" || e.report == nil || e.report.Dictionary() == nil {
+		return nil
+	}
+	if ds, ok := e.report.Dictionary().FindDataSourceByAlias(alias).(band.DataSource); ok {
+		db.SetDataSource(ds)
+		return ds
+	}
+	return nil
 }

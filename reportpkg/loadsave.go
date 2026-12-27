@@ -153,6 +153,7 @@ func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error 
 				r.loadedSources[ds] = true
 			}
 		}
+		r.loadWarnings = append(r.loadWarnings, rdr.Warnings()...)
 	}()
 
 	// Read the root element — may be "Report" or "inherited".
@@ -178,6 +179,13 @@ func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error 
 		return fmt.Errorf("report.LoadFrom: %w", rdr.Err())
 	}
 	return nil
+}
+
+// skipUnknown skips the current element, whose type is not supported, and
+// records it for Report.LoadWarnings.
+func skipUnknown(rdr *serial.Reader) {
+	rdr.AddWarning("unsupported type, skipped")
+	_ = rdr.SkipElement()
 }
 
 // deserializeReportBody reads the attributes and child elements of a <Report>
@@ -218,7 +226,7 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 			r.ScriptText = rdr.ReadInnerText()
 		default:
 			// Unknown top-level child — skip.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -267,6 +275,7 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 			return fmt.Errorf("report.LoadFrom: load base report %q: %w", basePath, err)
 		}
 	}
+	r.loadWarnings = append(r.loadWarnings, base.LoadWarnings()...)
 
 	// Deserialize the inherited file's child elements (pages, dictionary, etc.)
 	for {
@@ -299,7 +308,7 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		case "Dictionary":
 			deserializeDictionary(rdr, r.Dictionary(), baseDir)
 		default:
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -333,7 +342,7 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 		}
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
@@ -364,7 +373,7 @@ func deserializePage(rdr *serial.Reader) (*ReportPage, error) {
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
 			// Unknown type — skip.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
@@ -409,11 +418,13 @@ func deserializeChildren(rdr *serial.Reader, parent report.Base) {
 		}
 		child, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 			_ = rdr.FinishChild()
 			continue
 		}
-		_ = child.Deserialize(rdr)
+		if err := child.Deserialize(rdr); err != nil {
+			rdr.AddWarning(err.Error())
+		}
 		deserializeChildren(rdr, child)
 		_ = rdr.FinishChild()
 
@@ -492,7 +503,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 			}
 		default:
 			// Unknown children are skipped.
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -537,7 +548,7 @@ func deserializeJsonConnection(rdr *serial.Reader, baseDir string) (*data.DataCo
 			ds := deserializeJsonTableDataSource(rdr, connStr, baseDir)
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -642,7 +653,7 @@ func deserializeCsvConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 			ds.SetFilePath(resolveDataPath(csvFileName, baseDir))
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -813,7 +824,7 @@ func deserializeXmlConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 			ds.SetRootPath(xPath)
 			sources = append(sources, ds)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -908,7 +919,7 @@ func deserializeParameter(rdr *serial.Reader) *data.Parameter {
 			child := deserializeParameter(rdr)
 			p.AddParameter(child)
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}
@@ -999,7 +1010,7 @@ func deserializeStyles(rdr *serial.Reader, ss *style.StyleSheet) {
 				ss.Add(entry)
 			}
 		} else {
-			_ = rdr.SkipElement()
+			skipUnknown(rdr)
 		}
 		_ = rdr.FinishChild()
 	}

@@ -832,6 +832,7 @@ The test suite runs clean under `go test -race ./...`.
 | `data source: not initialized` | `Init()` not called | call `ds.Init()` after configuring the source |
 | `data source %q: …` from `Prepare` | source failed to initialise | check file path / JSON / SQL query |
 | Data band prints no rows | alias mismatch, or `RowCount() == 0` | compare `db.DataSourceAlias()` with `ds.Alias()` |
+| Objects or data missing after `Load`, no error | element type not supported, e.g. `MsSqlDataConnection` or plugin objects | print `r.LoadWarnings()`; register the data yourself |
 | Rows appear twice | data band added to both the page and a group | add only the group header to the page |
 | Only the first group renders | custom source missing `SetCurrentRowNo`/`Prior` | implement both |
 | `[TotalPages]` renders `0` | single-pass run | set `r.DoublePass = true` |

@@ -52,6 +52,9 @@ type Reader struct {
 
 	// err is the first XML error met while reading inside an element.
 	err error
+
+	// warnings lists the elements that the caller could not load.
+	warnings []string
 }
 
 type readerState struct {
@@ -88,6 +91,19 @@ func NewReaderWithPassword(r io.Reader, password string) (*Reader, bool, error) 
 // or FinishChild, or nil. NextChild returns ("", false) both at the end of the
 // element and on malformed input; callers use Err to tell the two apart.
 func (r *Reader) Err() error { return r.err }
+
+// AddWarning records that the current element could not be loaded. The entry
+// holds the element's type, its Name attribute if present, and reason.
+func (r *Reader) AddWarning(reason string) {
+	what := r.curName
+	if name := r.ReadStr("Name", ""); name != "" {
+		what += fmt.Sprintf(" %q", name)
+	}
+	r.warnings = append(r.warnings, what+": "+reason)
+}
+
+// Warnings returns the entries added with AddWarning.
+func (r *Reader) Warnings() []string { return r.warnings }
 
 // setErr records err unless an earlier error is already recorded. The document
 // ending inside an open element is an unexpected EOF.

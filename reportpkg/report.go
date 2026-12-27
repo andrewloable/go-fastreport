@@ -367,6 +367,9 @@ type Report struct {
 	// FRX; the others were registered by the application and survive a reload.
 	loadedSources map[data.DataSource]bool
 
+	// loadWarnings is the result of LoadWarnings.
+	loadWarnings []string
+
 	// preparedPages holds the output from the last Prepare() call.
 	preparedPages *preview.PreparedPages
 
@@ -813,6 +816,7 @@ func (r *Report) Clear() {
 		*r.dictionary = *data.NewDictionary()
 	}
 	r.loadedSources = nil
+	r.loadWarnings = nil
 	r.styles = style.NewStyleSheet()
 	r.ScriptText = ""
 	r.ScriptLanguage = ""
@@ -829,6 +833,11 @@ func (r *Report) Clear() {
 	r.aborted = false
 	r.isParameterChanged = false
 }
+
+// LoadWarnings lists the elements that the last load skipped because their type
+// is not supported (e.g. MsSqlDataConnection or plugin objects) or that failed
+// to deserialize. Each entry holds the element's type and Name.
+func (r *Report) LoadWarnings() []string { return r.loadWarnings }
 
 // GetParameterValue returns the value of the parameter identified by
 // complexName (dot-separated path for nested parameters).

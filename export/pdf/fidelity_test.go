@@ -192,3 +192,37 @@ func TestPDFExporter_Text_UnderlineStrikeout(t *testing.T) {
 		}
 	}
 }
+
+func TestPDFExporter_Text_PaddingAndClip(t *testing.T) {
+	obj := preview.PreparedObject{
+		Kind: preview.ObjectTypeText, Text: "text",
+		Font: style.Font{Name: "Arial", Size: 10}, TextColor: color.RGBA{A: 255},
+		Left: 40, Top: 40, Width: 200, Height: 40, // 30, 571.5, 150 × 30 pt
+		PaddingLeft: 20, PaddingTop: 8,
+	}
+	got := objectContent(t, obj)
+	if want := "1 0 0 1 45.0000 585.5000 Tm"; !strings.Contains(got, want) { // 601.5 - 6 - 10
+		t.Errorf("want %q in:\n%s", want, got)
+	}
+	if strings.Contains(got, "W n") {
+		t.Errorf("clip without Clip:\n%s", got)
+	}
+	obj.Clip = true
+	obj.Angle = 90 // the clip box is not rotated
+	got = objectContent(t, obj)
+	if want := "30.0000 571.5000 150.0000 30.0000 re W n"; !strings.Contains(got, want) {
+		t.Errorf("want %q in:\n%s", want, got)
+	}
+}
+
+func TestPDFExporter_Text_BreaksLongWord(t *testing.T) {
+	got := objectContent(t, preview.PreparedObject{
+		Kind: preview.ObjectTypeText, Text: "a mmmmmmmmmmmmmmmmmmmm b", WordWrap: true,
+		Font: style.Font{Name: "Arial", Size: 10}, TextColor: color.RGBA{A: 255},
+		Left: 40, Top: 40, Width: 100, Height: 200,
+	})
+	// 20 m's of 8.33pt do not fit 75pt: 9 + 9 + "mm b", after the line "a".
+	if n := strings.Count(got, "Tj"); n != 4 {
+		t.Errorf("got %d lines, want 4 in:\n%s", n, got)
+	}
+}

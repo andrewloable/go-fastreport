@@ -289,11 +289,25 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		fontAlias = pdfFontAlias(font.Name, bold, italic)
 	}
 
+	// Object padding applies to the unrotated box, as in C# TextObject.DrawText.
+	padL, padT := float64(export.PixelsToPoints(obj.PaddingLeft)), float64(export.PixelsToPoints(obj.PaddingTop))
+	padR, padB := float64(export.PixelsToPoints(obj.PaddingRight)), float64(export.PixelsToPoints(obj.PaddingBottom))
+	open := "q "
+	if obj.Clip {
+		open += fmt.Sprintf("%.4f %.4f %.4f %.4f re W n ", xPt, yPt, wPt, hPt)
+	}
+	if wPt > padL+padR {
+		xPt, wPt = xPt+padL, wPt-padL-padR
+	}
+	if hPt > padT+padB {
+		yPt, hPt = yPt+padB, hPt-padT-padB
+	}
+
 	// Rotated text is laid out in a box centred on the origin, which the cm
 	// operator below turns clockwise around the object's centre. 90° and 270°
 	// lay out along the object's height.
 	tc := obj.TextColor
-	open := "q " + e.pdfFillColorOp(tc)
+	open += e.pdfFillColorOp(tc)
 	if angle := ((obj.Angle % 360) + 360) % 360; angle != 0 {
 		sin, cos := math.Sincos(float64(angle) * math.Pi / 180)
 		open += fmt.Sprintf(" %.6f %.6f %.6f %.6f %.4f %.4f cm",
@@ -308,21 +322,11 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 	fontPt := float64(font.Size)
 	lineHeight := fontPt * 1.2
 
-	// Padding: 2px on each side so text doesn't touch the border.
-	const padPx = 2
-	padPt := float64(export.PixelsToPoints(padPx))
-	innerX := xPt + padPt
-	innerW := wPt - 2*padPt
-	if innerW <= 0 {
-		innerW = wPt
-		innerX = xPt
-	}
-
 	// Split text into lines, respecting word-wrap and hard newlines.
 	measureFn := func(text string) float64 {
 		return e.measureText(fontAlias, text, fontPt)
 	}
-	lines := pdfWrapTextFn(obj.Text, innerW, measureFn, obj.WordWrap)
+	lines := pdfWrapTextFn(obj.Text, wPt, measureFn, obj.WordWrap)
 	if len(lines) == 0 {
 		return
 	}
@@ -330,15 +334,17 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 	totalTextH := float64(len(lines)) * lineHeight
 
 	// Vertical starting position based on VertAlign.
-	// PDF y is bottom-up; yPt is the bottom of the object box.
+	// PDF y is bottom-up; yPt is the bottom of the object box. The baseline is
+	// one font size below the top of a line, which leaves room for descenders
+	// inside the (possibly clipped) box.
 	var startY float64
 	switch obj.VertAlign {
 	case 1: // Center
-		startY = yPt + (hPt+totalTextH)/2 - lineHeight
+		startY = yPt + (hPt+totalTextH)/2 - fontPt
 	case 2: // Bottom
-		startY = yPt + totalTextH - lineHeight
+		startY = yPt + totalTextH - fontPt
 	default: // Top (0)
-		startY = yPt + hPt - lineHeight
+		startY = yPt + hPt - fontPt
 	}
 	// Clamp so first line baseline is inside the box.
 	if startY > yPt+hPt-fontPt {
@@ -357,6 +363,15 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 	type rule struct{ x, y, w float64 }
 	var rules []rule
 
+	showText := func(x, y float64, text string) {
+		// Tm sets text line matrix: [1 0 0 1 tx ty] = identity with translation.
+		str := "(" + pdfEscape(text) + ")"
+		if isEmbedded && e.fontMgr != nil {
+			str = e.fontMgr.EncodeText(fontAlias, text)
+		}
+		c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm %s Tj\n", x, y, str))
+	}
+
 	for i, line := range lines {
 		lineY := startY - float64(i)*lineHeight
 		if lineY < yPt-lineHeight { // below the object bottom — stop rendering
@@ -364,42 +379,45 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 		}
 
 		// Horizontal alignment.
-		lineX := innerX
-		lineW := e.measureText(fontAlias, line, fontPt)
-		var wordSpacing float64
+		lineX := xPt
+		lineW := measureFn(line.text)
 		switch obj.HorzAlign {
 		case 1: // Center
 			lineX = xPt + (wPt-lineW)/2
 		case 2: // Right
-			lineX = xPt + wPt - lineW - padPt
-		case 3: // Justify — spread words, but not on the last line
-			lineX = innerX
-			if obj.WordWrap && i < len(lines)-1 {
-				wordCount := float64(strings.Count(line, " "))
-				if wordCount > 0 {
-					ws := (innerW - lineW) / wordCount
-					if ws > 0 { // only expand, never compress
-						wordSpacing = ws
-					}
-				}
-			}
+			lineX = xPt + wPt - lineW
 		}
 		if lineX < xPt {
 			lineX = xPt
 		}
 
-		// Tm sets text line matrix: [1 0 0 1 tx ty] = identity with translation.
-		if wordSpacing != 0 {
-			c.WriteString(fmt.Sprintf("%.4f Tw\n", wordSpacing))
+		// Justify all but the last line of each paragraph; ForceJustify adds the
+		// very last line (C# TextRenderer.AlignLines). Every word is positioned
+		// on its own because Tw does not apply to 2-byte (Identity-H) codes.
+		justified := false
+		if obj.HorzAlign == 3 && (!line.last || obj.ForceJustify && i == len(lines)-1) {
+			words := strings.Fields(line.text)
+			free := wPt
+			for _, w := range words {
+				free -= measureFn(w)
+			}
+			if len(words) > 1 && free > 0 {
+				justified = true
+				gap := free / float64(len(words)-1)
+				wx := xPt
+				for j, w := range words {
+					next := wx + measureFn(w) + gap
+					if j < len(words)-1 {
+						w += " " // keeps the space for copy and search
+					}
+					showText(wx, lineY, w)
+					wx = next
+				}
+				lineW = wPt
+			}
 		}
-		if isEmbedded && e.fontMgr != nil {
-			hexStr := e.fontMgr.EncodeText(fontAlias, line)
-			c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm %s Tj\n", lineX, lineY, hexStr))
-		} else {
-			c.WriteString(fmt.Sprintf("1 0 0 1 %.4f %.4f Tm (%s) Tj\n", lineX, lineY, pdfEscape(line)))
-		}
-		if wordSpacing != 0 {
-			c.WriteString("0 Tw\n")
+		if !justified {
+			showText(lineX, lineY, line.text)
 		}
 
 		if lineW > 0 {
@@ -423,43 +441,62 @@ func (e *Exporter) renderTextObject(c *Contents, b *preview.PreparedBand, obj pr
 // Hard newlines (\n) are always honoured. If wordWrap is false, each paragraph
 // is emitted as a single line without breaking.
 func pdfWrapText(text string, maxWidth, fontPt float64, wordWrap bool) []string {
-	return pdfWrapTextFn(text, maxWidth, func(s string) float64 {
+	var lines []string
+	for _, l := range pdfWrapTextFn(text, maxWidth, func(s string) float64 {
 		return pdfEstimateTextWidth(s, fontPt)
-	}, wordWrap)
+	}, wordWrap) {
+		lines = append(lines, l.text)
+	}
+	return lines
+}
+
+// pdfLine is one laid-out line of text.
+type pdfLine struct {
+	text string
+	last bool // last line of its paragraph
 }
 
 // pdfWrapTextFn is like pdfWrapText but accepts a custom width measurement
 // function, enabling accurate glyph-advance-based measurement for embedded fonts.
-func pdfWrapTextFn(text string, maxWidth float64, measureFn func(string) float64, wordWrap bool) []string {
+// Words wider than maxWidth are broken between characters.
+func pdfWrapTextFn(text string, maxWidth float64, measureFn func(string) float64, wordWrap bool) []pdfLine {
 	// Split on hard newlines first.
 	paragraphs := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var lines []string
+	var lines []pdfLine
 	for _, para := range paragraphs {
-		if para == "" {
-			lines = append(lines, "")
-			continue
-		}
 		if !wordWrap {
-			lines = append(lines, para)
+			lines = append(lines, pdfLine{para, true})
 			continue
 		}
 		// Word-wrap within this paragraph.
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			lines = append(lines, "")
-			continue
-		}
-		current := words[0]
-		for _, w := range words[1:] {
-			candidate := current + " " + w
-			if measureFn(candidate) <= maxWidth {
-				current = candidate
-			} else {
-				lines = append(lines, current)
-				current = w
+		current := ""
+		for _, w := range strings.Fields(para) {
+			if current != "" {
+				if candidate := current + " " + w; measureFn(candidate) <= maxWidth {
+					current = candidate
+					continue
+				}
+				lines = append(lines, pdfLine{current, false})
 			}
+			// Break a word that is longer than the line.
+			for measureFn(w) > maxWidth {
+				n, width := len(w), 0.0
+				for i, r := range w {
+					width += measureFn(string(r))
+					if i > 0 && width > maxWidth {
+						n = i
+						break
+					}
+				}
+				if n == len(w) { // a single character
+					break
+				}
+				lines = append(lines, pdfLine{w[:n], false})
+				w = w[n:]
+			}
+			current = w
 		}
-		lines = append(lines, current)
+		lines = append(lines, pdfLine{current, true})
 	}
 	return lines
 }

@@ -60,6 +60,8 @@ type styleKey struct {
 	fontName                string
 	fontColor               string
 	fillColor               string // empty: no fill
+	numFmt                  string
+	wordWrap                bool
 	horzAlign               int
 	vertAlign               int
 	borders                 [4]borderKey // indexed by style.BorderSide
@@ -149,12 +151,16 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 				}
 
 				text := objectText(obj)
-				if err := e.f.SetCellValue(e.sheet, cellName, text); err != nil {
+				value, numFmt, typed := typedCell(obj)
+				if !typed {
+					value = text
+				}
+				if err := e.f.SetCellValue(e.sheet, cellName, value); err != nil {
 					return fmt.Errorf("xlsx: set cell value %s: %w", cellName, err)
 				}
 
 				// Apply cell style.
-				styleID, err := e.cellStyle(obj)
+				styleID, err := e.cellStyle(obj, numFmt)
 				if err == nil && styleID != 0 {
 					_ = e.f.SetCellStyle(e.sheet, cellName, cellName, styleID)
 				}
@@ -244,7 +250,8 @@ func (e *Exporter) Finish() error {
 // ── style helpers ─────────────────────────────────────────────────────────────
 
 // cellStyle returns (or creates and caches) an excelize style ID for the object.
-func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
+// numFmt is the number format of the cell, empty for General.
+func (e *Exporter) cellStyle(obj preview.PreparedObject, numFmt string) (int, error) {
 	fc := obj.FillColor
 	tc := obj.TextColor
 	font := obj.Font
@@ -256,6 +263,8 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 		fontSize:      font.Size,
 		fontName:      font.Name,
 		fontColor:     rgbHex(tc),
+		numFmt:        numFmt,
+		wordWrap:      obj.WordWrap,
 		horzAlign:     obj.HorzAlign,
 		vertAlign:     obj.VertAlign,
 	}
@@ -278,6 +287,9 @@ func (e *Exporter) cellStyle(obj preview.PreparedObject) (int, error) {
 	}
 
 	s := &excelize.Style{}
+	if numFmt != "" {
+		s.CustomNumFmt = &numFmt
+	}
 
 	// Font.
 	xFont := &excelize.Font{

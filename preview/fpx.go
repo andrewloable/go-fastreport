@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"time"
 
 	"github.com/andrewloable/go-fastreport/style"
 )
@@ -139,6 +140,7 @@ type fpxObject struct {
 	PictureImageAlign        int
 	NotExportable            bool
 	IgnoreForRowSnap         bool
+	Value                    any
 }
 
 type fpxBookmark struct {
@@ -176,6 +178,9 @@ func init() {
 	gob.Register(&style.HatchFill{})
 	gob.Register(&style.PathGradientFill{})
 	gob.Register(&style.TextureFill{})
+
+	// Besides the basic types, fpxObject.Value can be a time.
+	gob.Register(time.Time{})
 }
 
 // ── Save ──────────────────────────────────────────────────────────────────────
@@ -371,6 +376,7 @@ func encodeObjects(objs []PreparedObject) []fpxObject {
 			PictureImageAlign:        o.PictureImageAlign,
 			NotExportable:            o.NotExportable,
 			IgnoreForRowSnap:         o.IgnoreForRowSnap,
+			Value:                    o.Value,
 		}
 	}
 	return out
@@ -576,6 +582,7 @@ func decodeObjects(src []fpxObject) []PreparedObject {
 			PictureImageAlign:        fo.PictureImageAlign,
 			NotExportable:            fo.NotExportable,
 			IgnoreForRowSnap:         fo.IgnoreForRowSnap,
+			Value:                    fo.Value,
 		}
 	}
 	return out

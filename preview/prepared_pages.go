@@ -452,6 +452,10 @@ type PreparedObject struct {
 	Angle int
 	// Text is the rendered text content (for text objects).
 	Text string
+	// Value is the typed value behind Text: an int64, float64 or time.Time when
+	// Text is the result of a single expression of such a type, otherwise nil.
+	// Spreadsheet exporters store it in the cell instead of the text.
+	Value any
 	// BlobIdx is the blob store index for image objects (-1 = no blob).
 	BlobIdx int
 	// ShapeKind identifies the geometric shape (for ObjectTypeShape).

@@ -4,6 +4,7 @@ package image
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
@@ -278,6 +279,7 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 			if b.FillColor.A > 0 {
 				draw.Draw(e.curPage, image.Rect(left, y0, left+w, y0+h), &image.Uniform{b.FillColor}, image.Point{}, draw.Over)
 			}
+			e.drawBackgroundCSS(b.BackgroundCSS, image.Rect(left, y0, left+w, y0+h))
 			e.drawBorderLines(b.Border, left, y0, w, h)
 		}
 	}
@@ -321,6 +323,8 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, bandTop float32) {
 		by0, by1 = by1, by0
 	}
 	bounds := image.Rect(bx0, by0, bx1, by1).Intersect(e.curPage.Bounds())
+
+	e.drawBackgroundCSS(obj.BackgroundCSS, image.Rect(bx0, by0, bx1, by1))
 
 	// For RTF objects, strip RTF control words to get plain text for rendering.
 	if obj.Kind == preview.ObjectTypeRTF {
@@ -939,6 +943,31 @@ func (e *Exporter) renderHtmlText(obj preview.PreparedObject, x, y, w, h int, fo
 
 		startY += lineH
 	}
+}
+
+// drawBackgroundCSS draws the picture of a gradient, glass or texture fill in r.
+// The engine renders such fills once, into the data URI of a CSS background
+// (PreparedObject.BackgroundCSS), so this shows the same as the HTML exporter:
+// the picture at its own size, cropped to r. CSS without a picture is ignored.
+func (e *Exporter) drawBackgroundCSS(css string, r image.Rectangle) {
+	_, data, ok := strings.Cut(css, ";base64,")
+	if !ok || r.Intersect(e.curPage.Bounds()).Empty() {
+		return
+	}
+	data, _, _ = strings.Cut(data, "'")
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	size := img.Bounds().Size()
+	// The picture has whole pixels, the object may be up to one pixel larger.
+	dst := image.Rectangle{Min: r.Min, Max: r.Min.Add(image.Pt(e.scaled(size.X), e.scaled(size.Y)))}
+	canvas := e.curPage.SubImage(r).(*image.RGBA)
+	xdraw.ApproxBiLinear.Scale(canvas, dst, img, img.Bounds(), draw.Over, nil)
 }
 
 // drawBorderLines draws the visible border sides of a style.Border onto the canvas.
@@ -1928,6 +1957,7 @@ func RenderObjectPNG(obj preview.PreparedObject) ([]byte, error) {
 	// Render without rotation at origin; we'll rotate the canvas after.
 	renderObj := obj
 	renderObj.Angle = 0
+	renderObj.BackgroundCSS = "" // must not rotate with the text; HTML output leaves it out
 	renderObj.Left = 0
 	renderObj.Top = 0
 	renderObj.Width = float32(renderW)

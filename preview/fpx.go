@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"regexp"
 	"time"
 
 	"github.com/andrewloable/go-fastreport/style"
@@ -502,7 +503,7 @@ func decodeBands(src []fpxBand) []*PreparedBand {
 			NotExportable:     fb.NotExportable,
 			FixedHeaderHeight: fb.FixedHeaderHeight,
 			BackgroundHeight:  fb.BackgroundHeight,
-			BackgroundCSS:     fb.BackgroundCSS,
+			BackgroundCSS:     safeBackgroundCSS(fb.BackgroundCSS),
 			NoBackground:      fb.NoBackground,
 		}
 	}
@@ -571,7 +572,7 @@ func decodeObjects(src []fpxObject) []PreparedObject {
 			RTL:                      fo.RTL,
 			Clip:                     fo.Clip,
 			MergeMode:                fo.MergeMode,
-			BackgroundCSS:            fo.BackgroundCSS,
+			BackgroundCSS:            safeBackgroundCSS(fo.BackgroundCSS),
 			PictureSizeMode:          fo.PictureSizeMode,
 			PictureAngle:             fo.PictureAngle,
 			PictureTransparency:      fo.PictureTransparency,
@@ -621,4 +622,17 @@ func decodeWatermark(src *fpxWatermark) PreparedWatermark {
 		ImageTransparency: src.ImageTransparency,
 		ShowImageOnTop:    src.ShowImageOnTop,
 	}
+}
+
+var backgroundCSSRE = regexp.MustCompile(`^background: url\('data:image/Png;base64,[A-Za-z0-9+/=]*'\) no-repeat !important;-webkit-print-color-adjust:exact;$`)
+
+// safeBackgroundCSS returns css when it has the exact form that the engine
+// writes for a gradient, glass or texture fill, and "" otherwise. The HTML
+// exporter puts the value into a <style> element unescaped, and an FPX file may
+// come from someone else.
+func safeBackgroundCSS(css string) string {
+	if backgroundCSSRE.MatchString(css) {
+		return css
+	}
+	return ""
 }

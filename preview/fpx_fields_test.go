@@ -10,6 +10,9 @@ import (
 	"github.com/andrewloable/go-fastreport/style"
 )
 
+// engineBackgroundCSS has the form that engine/objects.go writes.
+const engineBackgroundCSS = "background: url('data:image/Png;base64,aGk=') no-repeat !important;-webkit-print-color-adjust:exact;"
+
 // fill sets v and everything below it to non-zero values.
 func fill(t *testing.T, v reflect.Value) {
 	t.Helper()
@@ -40,6 +43,9 @@ func fill(t *testing.T, v reflect.Value) {
 				t.Fatalf("%s.%s is not exported", v.Type(), v.Type().Field(i).Name)
 			}
 			fill(t, v.Field(i))
+			if v.Type().Field(i).Name == "BackgroundCSS" {
+				v.Field(i).SetString(engineBackgroundCSS)
+			}
 		}
 	case reflect.Interface:
 		if v.NumMethod() == 0 { // Value any
@@ -129,5 +135,23 @@ func TestFPX_FillTypesAndMissingBorderLines(t *testing.T) {
 	}
 	if objs[0].Border != (style.Border{}) {
 		t.Errorf("empty border: got %#v", objs[0].Border)
+	}
+}
+
+// The HTML exporter writes BackgroundCSS into a <style> element unescaped.
+func TestFPX_DropsForeignBackgroundCSS(t *testing.T) {
+	for _, css := range []string{
+		"</style><script>alert(1)</script>",
+		engineBackgroundCSS + "}</style><script>alert(1)</script>",
+		"background: url('data:image/Png;base64,') no-repeat;position:fixed",
+		engineBackgroundCSS + "\n",
+	} {
+		pp := preview.New()
+		pp.AddPage(1, 1, 1)
+		_ = pp.AddBand(&preview.PreparedBand{BackgroundCSS: css, Objects: []preview.PreparedObject{{BackgroundCSS: css}}})
+		b := saveLoad(t, pp).GetPage(0).Bands[0]
+		if b.BackgroundCSS != "" || b.Objects[0].BackgroundCSS != "" {
+			t.Errorf("kept %q", css)
+		}
 	}
 }

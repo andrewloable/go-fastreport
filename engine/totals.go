@@ -159,7 +159,7 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 		var val any
 
 		switch at.TotalType {
-		case data.TotalTypeCount, data.TotalTypeCountDistinct:
+		case data.TotalTypeCount:
 			val = 1
 		default:
 			if at.Expression == "" {

@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"math"
+	"reflect"
 )
 
 // TotalType identifies the aggregate function a Total computes.
@@ -104,6 +105,10 @@ func (t *AggregateTotal) Add(value any) error {
 		t.count++
 		return nil
 	case TotalTypeCountDistinct:
+		// Values such as []byte cannot be map keys; use their content instead.
+		if !reflect.ValueOf(value).Comparable() {
+			value = fmt.Sprintf("%#v", value)
+		}
 		t.distinctValues[value] = struct{}{}
 		return nil
 	}

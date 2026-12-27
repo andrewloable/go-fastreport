@@ -178,3 +178,56 @@ func TestAggregateTotals_ResetAfterPrint(t *testing.T) {
 		t.Errorf("GroupSum: got %v, want 15", got)
 	}
 }
+
+// distinctDS yields the values of K, one per row.
+type distinctDS struct {
+	*numericDS
+	keys []any
+}
+
+func (d *distinctDS) GetValue(col string) (any, error) {
+	if col == "K" && d.pos >= 0 && d.pos < len(d.keys) {
+		return d.keys[d.pos], nil
+	}
+	return nil, nil
+}
+
+func (d *distinctDS) Columns() []data.Column { return []data.Column{{Name: "K"}} }
+
+// TestAggregateTotals_CountDistinct verifies that CountDistinct counts the
+// distinct non-nil values of Expression, not the rows.
+func TestAggregateTotals_CountDistinct(t *testing.T) {
+	for name, keys := range map[string][]any{
+		"strings":    {"x", "x", "y"},
+		"nil":        {"x", nil, "y"},
+		"unhashable": {[]byte("x"), []byte("x"), []byte("y")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := reportpkg.NewReport()
+			dict := data.NewDictionary()
+			ds := &distinctDS{numericDS: newNumericDS(make([]float64, len(keys))...), keys: keys}
+			dict.AddDataSource(ds)
+			at := data.NewAggregateTotal("T")
+			at.TotalType = data.TotalTypeCountDistinct
+			at.Expression = "[Numbers.K]"
+			at.Evaluator = "DataBand1"
+			dict.AddAggregateTotal(at)
+			r.SetDictionary(dict)
+
+			db := band.NewDataBand()
+			db.SetName("DataBand1")
+			db.SetHeight(20)
+			db.SetDataSource(ds)
+			pg := reportpkg.NewReportPage()
+			pg.AddBand(db)
+			r.AddPage(pg)
+
+			if err := engine.New(r).Run(engine.DefaultRunOptions()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := at.Value(); got != 2 {
+				t.Errorf("CountDistinct = %v, want 2", got)
+			}
+		})
+	}
+}

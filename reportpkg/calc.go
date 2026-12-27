@@ -82,7 +82,10 @@ func (r *Report) Calc(expression string) (any, error) {
 	}
 
 	env := r.buildCalcEnv()
-	ev := expr.NewEvaluator(env)
+	if r.programs == nil {
+		r.programs = make(expr.ProgramCache)
+	}
+	ev := expr.NewEvaluatorWithCache(env, r.programs)
 
 	// Replace [Token] patterns with safe identifier forms.
 	goExpr := translateExpression(unwrapped)

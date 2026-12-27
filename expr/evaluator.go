@@ -2,6 +2,8 @@ package expr
 
 import (
 	"fmt"
+	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,20 +37,34 @@ type EvalResult struct {
 	Err   error
 }
 
+// ProgramCache holds compiled expressions. Give the same cache to several
+// Evaluators (NewEvaluatorWithCache) to compile each expression once. It is not
+// safe for concurrent use.
+type ProgramCache map[string]*vm.Program
+
+// maxCachedPrograms bounds a ProgramCache; a full cache is cleared.
+const maxCachedPrograms = 1000
+
 // Evaluator compiles and evaluates FastReport expressions.
 type Evaluator struct {
 	env   Env
-	cache map[string]*vm.Program
+	cache ProgramCache
 }
 
 // NewEvaluator creates a new Evaluator with the given environment.
 func NewEvaluator(env Env) *Evaluator {
+	return NewEvaluatorWithCache(env, make(ProgramCache))
+}
+
+// NewEvaluatorWithCache creates a new Evaluator that takes compiled programs
+// from cache, which must not be nil, and adds new ones to it.
+func NewEvaluatorWithCache(env Env, cache ProgramCache) *Evaluator {
 	if env == nil {
 		env = make(Env)
 	}
 	return &Evaluator{
 		env:   env,
-		cache: make(map[string]*vm.Program),
+		cache: cache,
 	}
 }
 
@@ -56,7 +72,7 @@ func NewEvaluator(env Env) *Evaluator {
 func (e *Evaluator) SetVar(name string, value any) {
 	e.env[name] = value
 	// Invalidate cached programs because env shape may have changed.
-	e.cache = make(map[string]*vm.Program)
+	e.cache = make(ProgramCache)
 }
 
 // GetVar gets a variable from the environment.
@@ -99,14 +115,18 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	}
 
 	// Try the cache first.
-	prog, ok := e.cache[expression]
+	key := programKey(expression, merged)
+	prog, ok := e.cache[key]
 	if !ok {
 		var err error
 		prog, err = exprlib.Compile(expression, exprlib.Env(merged), addTimeFunc, exprlib.Operator("+", "addTime"))
 		if err != nil {
 			return nil, fmt.Errorf("expr compile %q: %w", expression, err)
 		}
-		e.cache[expression] = prog
+		if len(e.cache) >= maxCachedPrograms {
+			clear(e.cache)
+		}
+		e.cache[key] = prog
 	}
 
 	result, err := exprlib.Run(prog, merged)
@@ -114,6 +134,26 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 		return nil, fmt.Errorf("expr eval %q: %w", expression, err)
 	}
 	return result, nil
+}
+
+// identRE matches every word of an expression that can be a variable name.
+var identRE = regexp.MustCompile(`[\p{L}_$][\p{L}\p{N}_$]*`)
+
+// programKey returns the cache key of expression: its text and the types of the
+// variables it names. The compiler checks and converts operands by their static
+// types, so a program is only valid for the types it was compiled with.
+func programKey(expression string, env map[string]any) string {
+	var sb strings.Builder
+	sb.WriteString(expression)
+	for _, name := range identRE.FindAllString(expression, -1) {
+		sb.WriteByte(0)
+		if v, ok := env[name]; !ok {
+			sb.WriteByte('?')
+		} else if v != nil {
+			sb.WriteString(reflect.TypeOf(v).String())
+		}
+	}
+	return sb.String()
 }
 
 // EvalText evaluates all [expressions] in text, replacing them with their

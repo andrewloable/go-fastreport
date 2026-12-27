@@ -6,6 +6,7 @@ import (
 
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/export"
+	"github.com/andrewloable/go-fastreport/expr"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/script"
@@ -373,6 +374,9 @@ type Report struct {
 	// extraCalcEnv holds extra variables injected by the engine (e.g. Matrix1_RowIndex).
 	// These are merged into the expression environment on every Calc call.
 	extraCalcEnv map[string]any
+
+	// programs caches the expressions compiled by Calc.
+	programs expr.ProgramCache
 
 	// aborted is set to true when Abort() is called; the engine checks this
 	// to stop processing.

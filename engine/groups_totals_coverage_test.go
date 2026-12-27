@@ -2,7 +2,7 @@ package engine_test
 
 // groups_totals_coverage_test.go — targeted coverage for groups.go and totals.go
 // uncovered/partial branches: makeGroupTree nested groups, showDataFooter,
-// resetGroupTotals, initTotals, and accumulateTotals edge cases.
+// resetTotalsForBand, initTotals, and accumulateTotalsForBand edge cases.
 
 import (
 	"testing"
@@ -232,12 +232,12 @@ func TestRunGroup_ShowDataFooter_NoFooterBand(t *testing.T) {
 	e.RunGroup(outerGH)
 }
 
-// ── resetGroupTotals via group with ResetAfterPrint totals ────────────────────
+// ── resetTotalsForBand via group with ResetAfterPrint totals ────────────────────
 
-// TestResetGroupTotals_ViaGroupRun exercises resetGroupTotals by running a
+// TestResetTotalsForBand_ViaGroupRun exercises resetTotalsForBand by running a
 // report with a group band and a total that has ResetAfterPrint=true.
 // The total should be reset after the group footer is shown.
-func TestResetGroupTotals_ViaGroupRun(t *testing.T) {
+func TestResetTotalsForBand_ViaGroupRun(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
 
@@ -283,7 +283,7 @@ func TestResetGroupTotals_ViaGroupRun(t *testing.T) {
 // ── initTotals: multiple total types ─────────────────────────────────────────
 
 // TestInitTotals_MultipleTypes runs an engine with Min, Max, Avg totals to
-// exercise the accumulateTotals switch branches.
+// exercise the accumulateTotalsForBand switch branches.
 func TestInitTotals_MultipleTypes(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
@@ -353,7 +353,7 @@ func TestInitTotals_CountDistinct(t *testing.T) {
 }
 
 // TestAccumulateTotals_WithCondition exercises the EvaluateCondition branch
-// in accumulateTotals: when the condition evaluates to false, the row is skipped.
+// in accumulateTotalsForBand: when the condition evaluates to false, the row is skipped.
 func TestAccumulateTotals_WithCondition(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
@@ -382,7 +382,7 @@ func TestAccumulateTotals_WithCondition(t *testing.T) {
 	}
 }
 
-// TestAccumulateTotals_EmptyExpression exercises the accumulateTotals branch
+// TestAccumulateTotals_EmptyExpression exercises the accumulateTotalsForBand branch
 // where Expression is empty for a non-count type (should skip).
 func TestAccumulateTotals_EmptyExpression(t *testing.T) {
 	r := reportpkg.NewReport()

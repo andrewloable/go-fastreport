@@ -60,18 +60,15 @@ func TestProcessTotals_BandEvaluator(t *testing.T) {
 	}
 
 	// The band was shown 3 times (one per row), so the count total should be 3.
-	// Note: accumulateTotals() also accumulates per data row, but with Evaluator
-	// set, processTotalsForBand also fires per ShowFullBand call.
-	// We just verify the run completed without error and the total is > 0.
-	if at.Value() == nil {
-		t.Error("BandTotal value should not be nil after run")
+	if at.Value() != 3 {
+		t.Errorf("BandTotal = %v, want 3", at.Value())
 	}
 }
 
 // TestProcessTotals_PrintOnReset verifies that an AggregateTotal with PrintOn
 // set to a band name and ResetAfterPrint=true triggers the reset logic when
 // that band is shown. We verify the reset code path executes by checking that
-// processTotalsForBand is called for the PrintOn band name.
+// resetTotalsForBand is called for the PrintOn band name.
 //
 // C# ref: TotalCollection.cs line 71:
 //

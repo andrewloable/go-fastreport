@@ -134,7 +134,7 @@ func TestAggregateTotals_Count(t *testing.T) {
 }
 
 // TestAggregateTotals_ResetAfterPrint verifies that a total marked
-// ResetAfterPrint=true is reset during resetGroupTotals (simulating group reset).
+// ResetAfterPrint=true is reset during resetTotalsForBand (simulating group reset).
 func TestAggregateTotals_ResetAfterPrint(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
@@ -162,9 +162,9 @@ func TestAggregateTotals_ResetAfterPrint(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// GroupSum accumulates 5+10=15 before resetGroupTotals is called.
-	// resetGroupTotals resets it to 0.
-	// Since we don't call resetGroupTotals explicitly here and the band has no
+	// GroupSum accumulates 5+10=15 before resetTotalsForBand is called.
+	// resetTotalsForBand resets it to 0.
+	// Since we don't call resetTotalsForBand explicitly here and the band has no
 	// group footer to trigger it, the value should be 15 after the run.
 	final := dict.FindTotal("GroupSum")
 	if final == nil {

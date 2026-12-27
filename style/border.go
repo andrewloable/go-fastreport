@@ -177,7 +177,9 @@ func (b *Border) Clone() *Border {
 		ShadowWidth:  b.ShadowWidth,
 	}
 	for i, l := range b.Lines {
-		nb.Lines[i] = l.Clone()
+		if l != nil {
+			nb.Lines[i] = l.Clone()
+		}
 	}
 	return nb
 }

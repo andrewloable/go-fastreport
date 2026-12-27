@@ -153,8 +153,8 @@ func TestTextObject_Serialize_TextOutline_WidthAndDashStyle(t *testing.T) {
 	if !strings.Contains(xml, `TextOutline.Width=`) {
 		t.Errorf("expected TextOutline.Width in XML:\n%s", xml)
 	}
-	if !strings.Contains(xml, `TextOutline.DashStyle=`) {
-		t.Errorf("expected TextOutline.DashStyle in XML:\n%s", xml)
+	if !strings.Contains(xml, `TextOutline.Style="Dot"`) { // the C# name
+		t.Errorf("expected TextOutline.Style in XML:\n%s", xml)
 	}
 }
 

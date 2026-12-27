@@ -274,8 +274,8 @@ func TestFRXFile_LandscapeA3_RoundTrip(t *testing.T) {
 	// Verify key elements appear in the saved XML.
 	for _, want := range []string{
 		`PaperWidth="420"`, `Landscape="true"`, `LeftMargin="15"`,
-		`<ReportTitle `, `<ColumnHeader `, `<ColumnFooter `,
-		`<Data `,
+		`<ReportTitleBand `, `<ColumnHeaderBand `, `<ColumnFooterBand `,
+		`<DataBand `,
 	} {
 		if !strings.Contains(xmlStr, want) {
 			t.Errorf("SaveToString: XML missing %q", want)

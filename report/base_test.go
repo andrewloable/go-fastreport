@@ -356,11 +356,11 @@ func TestSerialize_NonDefaults(t *testing.T) {
 	if w.strings["Name"] != "Obj1" {
 		t.Errorf("Name not serialized correctly: %q", w.strings["Name"])
 	}
-	if w.ints["Restrictions"] != int(report.DontMove) {
-		t.Errorf("Restrictions not serialized correctly: %d", w.ints["Restrictions"])
+	if w.strings["Restrictions"] != "DontMove" {
+		t.Errorf("Restrictions not serialized correctly: %q", w.strings["Restrictions"])
 	}
-	if _, ok := w.ints["Flags"]; !ok {
-		t.Error("Flags should be written when not DefaultFlags")
+	if _, ok := w.ints["Flags"]; ok { // C# cannot load them (Base.Flags has no setter)
+		t.Error("Flags should not be written")
 	}
 }
 

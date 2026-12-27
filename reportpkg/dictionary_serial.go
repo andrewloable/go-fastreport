@@ -17,18 +17,78 @@ package reportpkg
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/report"
+	"github.com/andrewloable/go-fastreport/serial"
 )
 
 // dictionarySerializer wraps a data.Dictionary for writing as a <Dictionary>
 // child element via report.Writer.WriteObject. It follows the same adapter
 // pattern as stylesSerializer in styles_serial.go.
 type dictionarySerializer struct {
-	dict *data.Dictionary
+	dict  *data.Dictionary
+	saved []dictElement
+}
+
+// dictElement is the FRX source of a dictionary item. The data source types
+// keep only what is needed to read data, so saving starts from the source and
+// updates what the item can change.
+type dictElement struct {
+	el     *serial.Element
+	obj    any  // *data.DataConnectionBase, data.DataSource, *data.Relation; nil when not supported
+	parent any  // the connection or data source that contains obj
+	nested bool // el is written as a child of another data source
+}
+
+// find returns the source of the given data source. A source that the
+// application registered under the name of a loaded one replaces it, like
+// C# Dictionary.RegisterData, and keeps the declaration.
+func (d *dictionarySerializer) find(ds data.DataSource) *dictElement {
+	for i := range d.saved {
+		if d.saved[i].obj == any(ds) {
+			return &d.saved[i]
+		}
+	}
+	for i := range d.saved {
+		if s, ok := d.saved[i].obj.(data.DataSource); ok &&
+			(strings.EqualFold(s.Name(), ds.Name()) || strings.EqualFold(s.Alias(), ds.Alias())) {
+			return &d.saved[i]
+		}
+	}
+	return nil
+}
+
+// elementSerializer writes an item over its FRX source: the attributes in known
+// come from the item alone, all others and the children from the source.
+type elementSerializer struct {
+	report.Serializable
+	name  string
+	el    *serial.Element
+	known []string
+}
+
+func (s *elementSerializer) TypeName() string { return s.name }
+
+func (s *elementSerializer) Serialize(w report.Writer) error {
+	for _, a := range slices.Sorted(maps.Keys(s.el.Attrs)) {
+		if !slices.Contains(s.known, a) {
+			w.WriteStr(a, s.el.Attrs[a])
+		}
+	}
+	if err := s.Serializable.Serialize(w); err != nil {
+		return err
+	}
+	for _, c := range s.el.Children {
+		if err := w.WriteObject(c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // TypeName implements serial.TypeNamer; returns "Dictionary" as the XML element name.
@@ -44,12 +104,58 @@ func (d *dictionarySerializer) TypeName() string { return "Dictionary" }
 func (d *dictionarySerializer) Serialize(w report.Writer) error {
 	dict := d.dict
 
+	for _, e := range d.saved {
+		if e.obj == nil && e.parent == nil {
+			if err := w.WriteObject(e.el); err != nil {
+				return err
+			}
+		}
+	}
+
+	written := make(map[*dictElement]bool)
+	writeSource := func(ds data.DataSource) error {
+		e := d.find(ds)
+		if e == nil {
+			if s := dataSourceSerializer(ds); s != nil {
+				return w.WriteObject(s)
+			}
+			return nil
+		}
+		if e.nested || written[e] {
+			return nil
+		}
+		written[e] = true
+		s := &elementSerializer{&componentSerializer{ds}, e.el.Name, e.el, []string{"Name", "Alias"}}
+		if ts, ok := ds.(*data.TableDataSource); ok {
+			s.Serializable = &tableDataSourceSerializer{ts: ts}
+			s.known = append(s.known, "TableName", "SelectCommand", "StoreData")
+		}
+		return w.WriteObject(s)
+	}
+
 	// 1. Connections (DataComponentBase, written only when Enabled).
 	for _, conn := range dict.Connections() {
 		if !conn.Enabled() {
 			continue
 		}
 		s := &connectionSerializer{conn: conn}
+		for i := range d.saved {
+			if d.saved[i].obj == any(conn) {
+				s.el = d.saved[i].el
+			} else if d.saved[i].obj == nil && d.saved[i].parent == any(conn) {
+				s.unknown = append(s.unknown, d.saved[i].el)
+			}
+		}
+		s.writeTables = func() error {
+			for _, ds := range dict.DataSources() {
+				if e := d.find(ds); e != nil && e.parent == any(conn) {
+					if err := writeSource(ds); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
 		if err := w.WriteObject(s); err != nil {
 			return err
 		}
@@ -74,18 +180,20 @@ func (d *dictionarySerializer) Serialize(w report.Writer) error {
 		if ec, ok := ds.(interface{ Enabled() bool }); ok && !ec.Enabled() {
 			continue
 		}
-		s := dataSourceSerializer(ds)
-		if s == nil {
-			continue
-		}
-		if err := w.WriteObject(s); err != nil {
+		if err := writeSource(ds); err != nil {
 			return err
 		}
 	}
 
 	// 3. Relations.
 	for _, rel := range dict.Relations() {
-		s := &relationSerializer{rel: rel}
+		var s report.Serializable = &relationSerializer{rel: rel}
+		for _, e := range d.saved {
+			if e.obj == any(rel) {
+				s = &elementSerializer{s, "Relation", e.el, []string{
+					"Name", "ParentDataSource", "ChildDataSource", "ParentColumns", "ChildColumns"}}
+			}
+		}
 		if err := w.WriteObject(s); err != nil {
 			return err
 		}
@@ -118,7 +226,10 @@ func (d *dictionarySerializer) Deserialize(_ report.Reader) error { return nil }
 // connectionSerializer serializes a DataConnectionBase as the appropriate
 // connection element (e.g. <JsonDataConnection>, <CsvDataConnection>, etc.).
 type connectionSerializer struct {
-	conn *data.DataConnectionBase
+	conn        *data.DataConnectionBase
+	el          *serial.Element // attributes of the FRX source, or nil
+	unknown     []*serial.Element
+	writeTables func() error // writes the loaded data sources of conn
 }
 
 // TypeName returns the FRX element name for the connection based on its driver.
@@ -140,6 +251,13 @@ func (s *connectionSerializer) TypeName() string {
 // Serialize writes the connection attributes and nested TableDataSources.
 func (s *connectionSerializer) Serialize(w report.Writer) error {
 	conn := s.conn
+	if s.el != nil {
+		for _, a := range slices.Sorted(maps.Keys(s.el.Attrs)) {
+			if a != "Name" && a != "ConnectionString" && a != "Enabled" {
+				w.WriteStr(a, s.el.Attrs[a])
+			}
+		}
+	}
 	if conn.Name() != "" {
 		w.WriteStr("Name", conn.Name())
 	}
@@ -156,11 +274,36 @@ func (s *connectionSerializer) Serialize(w report.Writer) error {
 			return err
 		}
 	}
+	for _, el := range s.unknown {
+		if err := w.WriteObject(el); err != nil {
+			return err
+		}
+	}
+	if s.writeTables != nil {
+		return s.writeTables()
+	}
 	return nil
 }
 
 // Deserialize is a no-op.
 func (s *connectionSerializer) Deserialize(_ report.Reader) error { return nil }
+
+// componentSerializer writes the properties that every data source has.
+type componentSerializer struct {
+	ds data.DataSource
+}
+
+func (s *componentSerializer) Serialize(w report.Writer) error {
+	if s.ds.Name() != "" {
+		w.WriteStr("Name", s.ds.Name())
+	}
+	if s.ds.Alias() != s.ds.Name() && s.ds.Alias() != "" {
+		w.WriteStr("Alias", s.ds.Alias())
+	}
+	return nil
+}
+
+func (s *componentSerializer) Deserialize(_ report.Reader) error { return nil }
 
 // ── tableDataSourceSerializer ─────────────────────────────────────────────────
 
@@ -386,17 +529,4 @@ func totalTypeToString(tt data.TotalType) string {
 	default:
 		return strconv.Itoa(int(tt))
 	}
-}
-
-// ── hasDictionaryContent ──────────────────────────────────────────────────────
-
-// hasDictionaryContent returns true when the dictionary has at least one item
-// that would be written to the <Dictionary> element. This avoids emitting an
-// empty <Dictionary/> element for reports that have no data definitions.
-func hasDictionaryContent(dict *data.Dictionary) bool {
-	return len(dict.Connections()) > 0 ||
-		len(dict.DataSources()) > 0 ||
-		len(dict.Relations()) > 0 ||
-		len(dict.Parameters()) > 0 ||
-		len(dict.Totals()) > 0
 }

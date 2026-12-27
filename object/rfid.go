@@ -218,6 +218,13 @@ func (r *RFIDLabel) Assign(src *RFIDLabel) {
 	r.ErrorHandle = src.ErrorHandle
 }
 
+// C# names of the enumerations. The Decimal format exists only here.
+var (
+	rfidFormatNames = report.EnumNames("Hex", "ASCII", "Decimal")
+	rfidLockNames   = report.EnumNames("Unlock", "Lock", "Open", "Protect")
+	rfidErrorNames  = report.EnumNames("None", "PauseMode", "ErrorMode")
+)
+
 // Serialize writes RFIDLabel properties that differ from defaults.
 // C# RFIDLabel.Serialize (RFIDLabel.cs:457-501)
 func (r *RFIDLabel) Serialize(w report.Writer) error {
@@ -246,18 +253,18 @@ func (r *RFIDLabel) Serialize(w report.Writer) error {
 		w.WriteStr("KillPasswordDataColumn", r.KillPasswordDataColumn)
 	}
 	if r.LockAccessPassword != def.LockAccessPassword {
-		w.WriteInt("LockAccessPassword", int(r.LockAccessPassword))
+		w.WriteStr("LockAccessPassword", report.FormatEnum(int(r.LockAccessPassword), rfidLockNames))
 	}
 	if r.LockKillPassword != def.LockKillPassword {
-		w.WriteInt("LockKillPassword", int(r.LockKillPassword))
+		w.WriteStr("LockKillPassword", report.FormatEnum(int(r.LockKillPassword), rfidLockNames))
 	}
 	if r.LockEPCBank != def.LockEPCBank {
 		// C# key: "LockEPCBlock" (RFIDLabel.cs:482)
-		w.WriteInt("LockEPCBlock", int(r.LockEPCBank))
+		w.WriteStr("LockEPCBlock", report.FormatEnum(int(r.LockEPCBank), rfidLockNames))
 	}
 	if r.LockUserBank != def.LockUserBank {
 		// C# key: "LockUserBlock" (RFIDLabel.cs:484)
-		w.WriteInt("LockUserBlock", int(r.LockUserBank))
+		w.WriteStr("LockUserBlock", report.FormatEnum(int(r.LockUserBank), rfidLockNames))
 	}
 	if r.StartPermaLock != def.StartPermaLock {
 		w.WriteInt("StartPermaLock", r.StartPermaLock)
@@ -283,7 +290,7 @@ func (r *RFIDLabel) Serialize(w report.Writer) error {
 		w.WriteBool("RewriteEPCbank", r.RewriteEPCBank)
 	}
 	if r.ErrorHandle != def.ErrorHandle {
-		w.WriteInt("ErrorHandle", int(r.ErrorHandle))
+		w.WriteStr("ErrorHandle", report.FormatEnum(int(r.ErrorHandle), rfidErrorNames))
 	}
 	return nil
 }
@@ -298,7 +305,7 @@ func serializeBank(w report.Writer, prefix string, bank, def RFIDBank) {
 		w.WriteStr(prefix+".DataColumn", bank.DataColumn)
 	}
 	if bank.DataFormat != def.DataFormat {
-		w.WriteInt(prefix+".DataFormat", int(bank.DataFormat))
+		w.WriteStr(prefix+".DataFormat", report.FormatEnum(int(bank.DataFormat), rfidFormatNames))
 	}
 	if bank.Offset != def.Offset {
 		w.WriteInt(prefix+".Offset", bank.Offset)
@@ -322,11 +329,11 @@ func (r *RFIDLabel) Deserialize(rd report.Reader) error {
 	r.AccessPasswordDataColumn = rd.ReadStr("AccessPasswordDataColumn", def.AccessPasswordDataColumn)
 	r.KillPassword = rd.ReadStr("KillPassword", def.KillPassword)
 	r.KillPasswordDataColumn = rd.ReadStr("KillPasswordDataColumn", def.KillPasswordDataColumn)
-	r.LockKillPassword = RFIDLockType(rd.ReadInt("LockKillPassword", int(def.LockKillPassword)))
-	r.LockAccessPassword = RFIDLockType(rd.ReadInt("LockAccessPassword", int(def.LockAccessPassword)))
+	r.LockKillPassword = RFIDLockType(report.ReadEnum(rd, "LockKillPassword", int(def.LockKillPassword), rfidLockNames))
+	r.LockAccessPassword = RFIDLockType(report.ReadEnum(rd, "LockAccessPassword", int(def.LockAccessPassword), rfidLockNames))
 	// C# serializes as "LockEPCBlock" / "LockUserBlock" (RFIDLabel.cs:482-484)
-	r.LockEPCBank = RFIDLockType(rd.ReadInt("LockEPCBlock", int(def.LockEPCBank)))
-	r.LockUserBank = RFIDLockType(rd.ReadInt("LockUserBlock", int(def.LockUserBank)))
+	r.LockEPCBank = RFIDLockType(report.ReadEnum(rd, "LockEPCBlock", int(def.LockEPCBank), rfidLockNames))
+	r.LockUserBank = RFIDLockType(report.ReadEnum(rd, "LockUserBlock", int(def.LockUserBank), rfidLockNames))
 	r.StartPermaLock = rd.ReadInt("StartPermaLock", def.StartPermaLock)
 	r.CountPermaLock = rd.ReadInt("CountPermaLock", def.CountPermaLock)
 	r.AdaptiveAntenna = rd.ReadBool("AdaptiveAntenna", def.AdaptiveAntenna)
@@ -334,7 +341,7 @@ func (r *RFIDLabel) Deserialize(rd report.Reader) error {
 	r.WritePower = int16(rd.ReadInt("PowerWrite", int(def.WritePower)))
 	r.UseAdjustForEPC = rd.ReadBool("UseAdjustForEPC", def.UseAdjustForEPC)
 	r.RewriteEPCBank = rd.ReadBool("RewriteEPCbank", def.RewriteEPCBank)
-	r.ErrorHandle = RFIDErrorHandle(rd.ReadInt("ErrorHandle", int(def.ErrorHandle)))
+	r.ErrorHandle = RFIDErrorHandle(report.ReadEnum(rd, "ErrorHandle", int(def.ErrorHandle), rfidErrorNames))
 	return nil
 }
 
@@ -344,7 +351,7 @@ func deserializeBank(rd report.Reader, prefix string, def RFIDBank) RFIDBank {
 	return RFIDBank{
 		Data:       rd.ReadStr(prefix+".Data", def.Data),
 		DataColumn: rd.ReadStr(prefix+".DataColumn", def.DataColumn),
-		DataFormat: RFIDBankFormat(rd.ReadInt(prefix+".DataFormat", int(def.DataFormat))),
+		DataFormat: RFIDBankFormat(report.ReadEnum(rd, prefix+".DataFormat", int(def.DataFormat), rfidFormatNames)),
 		Offset:     rd.ReadInt(prefix+".Offset", def.Offset),
 	}
 }

@@ -670,10 +670,11 @@ func (p *ReportPage) Serialize(w report.Writer) error {
 	if !p.visible {
 		w.WriteBool("Visible", false)
 	}
-	if p.PaperWidth != 210 {
+	// C# writes the size of a landscape page always (ReportPage.cs:1139).
+	if p.PaperWidth != 210 || p.Landscape {
 		w.WriteFloat("PaperWidth", p.PaperWidth)
 	}
-	if p.PaperHeight != 297 {
+	if p.PaperHeight != 297 || p.Landscape {
 		w.WriteFloat("PaperHeight", p.PaperHeight)
 	}
 	if p.Landscape {
@@ -735,7 +736,9 @@ func (p *ReportPage) Serialize(w report.Writer) error {
 	}
 	// C# attribute name is "OtherPageSource" (singular) — FastReport.Base/ReportPage.cs:1198
 	if p.OtherPagesSource != 7 {
+		// but its reader only knows the property name, so write both.
 		w.WriteFloat("OtherPageSource", float32(p.OtherPagesSource))
+		w.WriteFloat("OtherPagesSource", float32(p.OtherPagesSource))
 	}
 	if p.LastPageSource != 7 {
 		w.WriteFloat("LastPageSource", float32(p.LastPageSource))

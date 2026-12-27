@@ -392,6 +392,11 @@ err := ds.Init()
 
 Columns come from element attributes and from child-element text.
 
+In a `.frx` file the `TableName` of an `XmlDataConnection` table is the name of
+the row element, as in FastReport .NET (`Customer` above, at any depth). A path
+with slashes, or the name of an element that only contains the rows, still
+selects the container. In code, `ds.SetTableName(...)` does the same.
+
 ### CSV
 
 ```go

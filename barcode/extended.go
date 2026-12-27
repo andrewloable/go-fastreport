@@ -170,6 +170,9 @@ func NewMSIBarcode() *MSIBarcode {
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (b *MSIBarcode) SetCalcCheckSum(v bool) { b.CalcChecksum = v }
 
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (b *MSIBarcode) GetCalcCheckSum() bool { return b.CalcChecksum }
+
 // DefaultValue returns the C# BarcodeBase.GetDefaultValue() default: "12345678".
 func (b *MSIBarcode) DefaultValue() string { return "12345678" }
 

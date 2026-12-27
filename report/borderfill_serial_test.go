@@ -83,7 +83,7 @@ func TestSerializeBorder_Defaults(t *testing.T) {
 	// Default border (no visible lines, black, 1px) should produce no output.
 	b := style.NewBorder()
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	for k := range w.data {
 		t.Errorf("unexpected key %q serialized for default border", k)
 	}
@@ -93,7 +93,7 @@ func TestSerializeBorder_VisibleLines(t *testing.T) {
 	b := style.NewBorder()
 	b.VisibleLines = style.BorderLinesAll
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	if v, ok := w.data["Border.Lines"]; !ok || v != "All" {
 		t.Errorf("Border.Lines = %v, want All", v)
 	}
@@ -105,7 +105,7 @@ func TestSerializeBorder_Shadow(t *testing.T) {
 	b.ShadowWidth = 6
 	b.ShadowColor = color.RGBA{R: 64, G: 64, B: 64, A: 255}
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	if v, ok := w.data["Border.Shadow"]; !ok || v != true {
 		t.Errorf("Border.Shadow = %v, want true", v)
 	}
@@ -121,7 +121,7 @@ func TestSerializeBorder_CommonColor(t *testing.T) {
 	b := style.NewBorder()
 	b.SetColor(color.RGBA{R: 255, G: 0, B: 0, A: 255}) // red
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	if v, ok := w.data["Border.Color"]; !ok {
 		t.Error("Border.Color should be serialized when all lines share a non-default color")
 	} else if v != "#FFFF0000" {
@@ -139,7 +139,7 @@ func TestDeserializeBorder_RoundTrip(t *testing.T) {
 
 	// Serialize.
 	w := newTestWriter()
-	serializeBorder(w, orig)
+	serializeBorder(w, orig, nil)
 
 	// Build reader from serialized data (convert map to string map for testReader).
 	strData := make(map[string]any)
@@ -315,7 +315,7 @@ func TestFormatLineStyle_NonSolidStyles(t *testing.T) {
 		b := style.NewBorder()
 		b.SetLineStyle(tc.ls)
 		w := newTestWriter()
-		serializeBorder(w, b)
+		serializeBorder(w, b, nil)
 		if tc.ls == style.LineStyleSolid {
 			if _, ok := w.data["Border.Style"]; ok {
 				t.Errorf("style Solid should not write Border.Style key")
@@ -337,7 +337,7 @@ func TestFormatLineStyle_NonSolidStyles(t *testing.T) {
 
 func TestSerializeBorder_NilBorder(t *testing.T) {
 	w := newTestWriter()
-	serializeBorder(w, nil) // should return immediately without panic
+	serializeBorder(w, nil, nil) // should return immediately without panic
 	if len(w.data) != 0 {
 		t.Errorf("nil border should produce no output, got %v", w.data)
 	}
@@ -353,7 +353,7 @@ func TestSerializeBorder_NilLines(t *testing.T) {
 		b.Lines[i] = nil
 	}
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	// Border.Lines should be written, but no line-level attributes.
 	if _, ok := w.data["Border.Lines"]; !ok {
 		t.Error("Border.Lines should be written even when Lines are nil")
@@ -373,7 +373,7 @@ func TestSerializeBorder_PerLineOverrides(t *testing.T) {
 	b.Lines[2].Color = color.RGBA{R: 0, G: 0, B: 255, A: 255} // Right: blue
 	b.Lines[3].Color = color.RGBA{R: 255, G: 255, B: 0, A: 255} // Bottom: yellow
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	// Per-line attributes should be written.
 	if _, ok := w.data["Border.LeftLine.Color"]; !ok {
 		t.Error("Border.LeftLine.Color should be written in per-line mode")
@@ -400,7 +400,7 @@ func TestSerializeBorder_PerLine_NonSolidStyle(t *testing.T) {
 	b.Lines[2].Style = style.LineStyleSolid
 	b.Lines[3].Style = style.LineStyleSolid
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	if _, ok := w.data["Border.LeftLine.Style"]; !ok {
 		t.Error("Border.LeftLine.Style should be written for Dash")
 	}
@@ -416,7 +416,7 @@ func TestSerializeBorder_PerLine_NonDefaultWidth(t *testing.T) {
 	b.Lines[2].Width = 2
 	b.Lines[3].Width = 1
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	if _, ok := w.data["Border.LeftLine.Width"]; !ok {
 		t.Error("Border.LeftLine.Width should be written for width 3")
 	}
@@ -430,7 +430,7 @@ func TestSerializeBorder_PerLine_NilLine(t *testing.T) {
 	b.Lines[2].Color = color.RGBA{R: 0, G: 0, B: 255, A: 255}
 	b.Lines[3].Color = color.RGBA{R: 0, G: 0, B: 255, A: 255}
 	w := newTestWriter()
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 	// Should not panic; LeftLine and RightLine+BottomLine written; TopLine skipped.
 	if _, ok := w.data["Border.LeftLine.Color"]; !ok {
 		t.Error("Border.LeftLine.Color should be written")
@@ -699,9 +699,9 @@ func TestSerializeFill_PathGradient(t *testing.T) {
 	if _, ok := w.data["Fill.EdgeColor"]; !ok {
 		t.Error("Fill.EdgeColor should be written")
 	}
-	// Elliptic is the default — should not be written.
-	if _, ok := w.data["Fill.Style"]; ok {
-		t.Error("Fill.Style should not be written for default Elliptic")
+	// C# writes every property of a fill that is not solid (Fills.cs).
+	if v := w.data["Fill.Style"]; v != "Elliptic" {
+		t.Errorf("Fill.Style = %v, want Elliptic", v)
 	}
 }
 
@@ -801,9 +801,9 @@ func TestSerializeFill_Texture(t *testing.T) {
 	if v, ok := w.data["Fill.ImageOffsetX"]; !ok || v != 20 {
 		t.Errorf("Fill.ImageOffsetX = %v, want 20", v)
 	}
-	// ImageOffsetY is 0 — should not be written.
-	if _, ok := w.data["Fill.ImageOffsetY"]; ok {
-		t.Error("Fill.ImageOffsetY should not be written when 0")
+	// C# writes every property of a fill that is not solid (Fills.cs).
+	if v := w.data["Fill.ImageOffsetY"]; v != 0 {
+		t.Errorf("Fill.ImageOffsetY = %v, want 0", v)
 	}
 	if _, ok := w.data["Fill.ImageData"]; !ok {
 		t.Error("Fill.ImageData should be written")

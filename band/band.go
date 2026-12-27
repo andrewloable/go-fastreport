@@ -78,6 +78,8 @@ func NewBandBase() *BandBase {
 		FlagUseStartNewPage:   true,
 	}
 	b.SetCanBreakDefault(false)
+	b.SetShiftMode(report.ShiftNever) // BandBase.cs:988
+	b.SetTypeDefaults()
 	return b
 }
 
@@ -381,9 +383,6 @@ var breakableDeserialize = func(bc *report.BreakableComponent, r report.Reader) 
 }
 
 // serializeAttrs writes BandBase XML attributes only (no child elements).
-// This is called by derived band types that need to add their own attributes
-// before the child elements are written, because XML attributes must precede
-// nested child elements in a streaming encoder.
 func (b *BandBase) serializeAttrs(w report.Writer) error {
 	if err := breakableSerialize(&b.BreakableComponent, w); err != nil {
 		return err
@@ -415,11 +414,33 @@ func (b *BandBase) serializeAttrs(w report.Writer) error {
 	return nil
 }
 
-// serializeChildren writes the BandBase child object elements.
-// Must be called after all attributes have been written.
-func (b *BandBase) serializeChildren(w report.Writer) error {
-	for i := 0; i < b.objects.Len(); i++ {
-		if err := w.WriteObject(b.objects.Get(i)); err != nil {
+// serializeChildren writes the child elements in the order of the C#
+// GetChildObjects methods: objects, child band, header (of a DataBand, may be
+// nil), nested bands.
+func (b *BandBase) serializeChildren(w report.Writer, header *DataHeaderBand) error {
+	var nested []report.Base
+	for _, obj := range b.objects.Slice() {
+		switch obj.(type) {
+		case *DataBand, *GroupHeaderBand:
+			nested = append(nested, obj)
+			continue
+		}
+		if err := w.WriteObject(obj); err != nil {
+			return err
+		}
+	}
+	if b.child != nil {
+		if err := w.WriteObject(b.child); err != nil {
+			return err
+		}
+	}
+	if header != nil {
+		if err := w.WriteObject(header); err != nil {
+			return err
+		}
+	}
+	for _, obj := range nested {
+		if err := w.WriteObject(obj); err != nil {
 			return err
 		}
 	}
@@ -432,7 +453,7 @@ func (b *BandBase) Serialize(w report.Writer) error {
 	if err := b.serializeAttrs(w); err != nil {
 		return err
 	}
-	return b.serializeChildren(w)
+	return b.serializeChildren(w, nil)
 }
 
 // Deserialize reads BandBase properties.
@@ -476,7 +497,7 @@ func NewChildBand() *ChildBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*ChildBand) TypeName() string { return "Child" }
+func (*ChildBand) TypeName() string { return "ChildBand" }
 
 // Serialize writes ChildBand properties that differ from defaults.
 func (c *ChildBand) Serialize(w report.Writer) error {

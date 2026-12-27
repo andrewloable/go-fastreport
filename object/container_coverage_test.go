@@ -18,7 +18,7 @@ import (
 
 func TestCheckBoxObject_Serialize_AllNonDefaults(t *testing.T) {
 	orig := object.NewCheckBoxObject()
-	orig.SetChecked(true)
+	orig.SetChecked(false) // the C# default is true
 	orig.SetCheckedSymbol(object.CheckedSymbolCross)
 	orig.SetUncheckedSymbol(object.UncheckedSymbolMinus)
 	orig.SetDataColumn("Active")

@@ -165,42 +165,12 @@ func parseWrapMode(s string) style.WrapMode {
 // formatHatchStyle converts a HatchStyle to the C# System.Drawing.Drawing2D.HatchStyle
 // enum name used by FRWriter.WriteValue.
 func formatHatchStyle(h style.HatchStyle) string {
-	switch h {
-	case style.HatchHorizontal:
-		return "Horizontal"
-	case style.HatchVertical:
-		return "Vertical"
-	case style.HatchDiagonal1:
-		return "ForwardDiagonal"
-	case style.HatchDiagonal2:
-		return "BackwardDiagonal"
-	case style.HatchCross:
-		return "Cross"
-	case style.HatchDiagonalCross:
-		return "DiagonalCross"
-	default:
-		return "Horizontal"
-	}
+	return FormatEnum(int(h), hatchStyleValues)
 }
 
 // parseHatchStyle converts a C# HatchStyle enum name (or int string) to HatchStyle.
 func parseHatchStyle(s string) style.HatchStyle {
-	switch strings.TrimSpace(s) {
-	case "Horizontal", "0":
-		return style.HatchHorizontal
-	case "Vertical", "1":
-		return style.HatchVertical
-	case "ForwardDiagonal", "2":
-		return style.HatchDiagonal1
-	case "BackwardDiagonal", "3":
-		return style.HatchDiagonal2
-	case "Cross", "4":
-		return style.HatchCross
-	case "DiagonalCross", "5":
-		return style.HatchDiagonalCross
-	default:
-		return style.HatchHorizontal
-	}
+	return style.HatchStyle(ParseEnum(s, int(style.HatchHorizontal), hatchStyleValues))
 }
 
 // ── Border ────────────────────────────────────────────────────────────────────
@@ -212,12 +182,16 @@ var defaultLineColor = color.RGBA{R: 0, G: 0, B: 0, A: 255}
 var defaultShadowColor = color.RGBA{R: 0, G: 0, B: 0, A: 255}
 
 // serializeBorder writes Border properties that differ from their FRX defaults.
+// def is the default of the object's type, nil for a plain new Border.
 // Attributes are written with the "Border." prefix (e.g. "Border.Lines").
 // This matches the FastReport C# Border.Serialize(writer, "Border", c.Border)
 // delta-serialization pattern.
-func serializeBorder(w Writer, b *style.Border) {
+func serializeBorder(w Writer, b, def *style.Border) {
 	if b == nil {
 		return
+	}
+	if def == nil {
+		def = style.NewBorder()
 	}
 
 	// Shadow.
@@ -231,8 +205,8 @@ func serializeBorder(w Writer, b *style.Border) {
 		w.WriteStr("Border.ShadowColor", utils.FormatColor(b.ShadowColor))
 	}
 
-	// Visible lines bitmask (skip when none).
-	if b.VisibleLines != style.BorderLinesNone {
+	// Visible lines bitmask.
+	if b.VisibleLines != def.VisibleLines {
 		w.WriteStr("Border.Lines", formatBorderLines(b.VisibleLines))
 	}
 
@@ -252,13 +226,13 @@ func serializeBorder(w Writer, b *style.Border) {
 
 	if allEqual {
 		l := b.Lines[0]
-		if l.Color != defaultLineColor {
+		if l.Color != def.Lines[0].Color {
 			w.WriteStr("Border.Color", utils.FormatColor(l.Color))
 		}
-		if l.Style != style.LineStyleSolid {
+		if l.Style != def.Lines[0].Style {
 			w.WriteStr("Border.Style", formatLineStyle(l.Style))
 		}
-		if l.Width != 1 {
+		if l.Width != def.Lines[0].Width {
 			w.WriteFloat("Border.Width", l.Width)
 		}
 	} else {
@@ -270,13 +244,13 @@ func serializeBorder(w Writer, b *style.Border) {
 				continue
 			}
 			pfx := "Border." + n
-			if l.Color != defaultLineColor {
+			if l.Color != def.Lines[i].Color {
 				w.WriteStr(pfx+".Color", utils.FormatColor(l.Color))
 			}
-			if l.Style != style.LineStyleSolid {
+			if l.Style != def.Lines[i].Style {
 				w.WriteStr(pfx+".Style", formatLineStyle(l.Style))
 			}
-			if l.Width != 1 {
+			if l.Width != def.Lines[i].Width {
 				w.WriteFloat(pfx+".Width", l.Width)
 			}
 		}
@@ -296,7 +270,7 @@ func DeserializeBorderInto(r Reader, b *style.Border) {
 // (e.g. object) that need to serialize Border attributes from a
 // style.Border embedded in a struct (e.g. style.HighlightCondition.Border).
 func SerializeBorderFrom(w Writer, b *style.Border) {
-	serializeBorder(w, b)
+	serializeBorder(w, b, nil)
 }
 
 // deserializeBorder reads Border properties from r into b.
@@ -375,104 +349,64 @@ func deserializeBorder(r Reader, b *style.Border) {
 // ── Fill ──────────────────────────────────────────────────────────────────────
 
 // SerializeFill writes fill properties that differ from the FRX defaults using
-// the given prefix (e.g. "Fill" or "TextFill"). The default fill is SolidFill
-// with transparent colour; only non-transparent solid fills and all non-solid
-// fills are emitted.
+// the given prefix (e.g. "Fill"). The default fill is a transparent SolidFill:
+// C# writes the colour of a solid fill only when it differs, and every property
+// of the other fill types.
 // C# ref: FillBase.Serialize(FRWriter writer, string prefix, FillBase fill)
 // (Fills.cs lines 71-75) and per-type overrides.
 func SerializeFill(w Writer, prefix string, f style.Fill) {
+	SerializeFillDefault(w, prefix, f, color.RGBA{})
+}
+
+// SerializeFillDefault is SerializeFill for a property whose default is a
+// SolidFill with the colour def.
+func SerializeFillDefault(w Writer, prefix string, f style.Fill, def color.RGBA) {
 	if f == nil {
 		return
 	}
-	transparent := color.RGBA{}
 	dot := prefix + "."
 
 	switch ft := f.(type) {
 	case *style.SolidFill:
 		// No type attribute needed (Solid is the implicit default).
-		// Only write color when non-transparent.
-		if ft.Color != transparent {
+		if ft.Color != def {
 			w.WriteStr(dot+"Color", utils.FormatColor(ft.Color))
 		}
 
 	case *style.LinearGradientFill:
 		w.WriteStr(prefix, "LinearGradient")
-		if ft.StartColor != transparent {
-			w.WriteStr(dot+"StartColor", utils.FormatColor(ft.StartColor))
-		}
-		if ft.EndColor != transparent {
-			w.WriteStr(dot+"EndColor", utils.FormatColor(ft.EndColor))
-		}
-		if ft.Angle != 0 {
-			w.WriteInt(dot+"Angle", ft.Angle)
-		}
-		if ft.Focus != 0 {
-			w.WriteFloat(dot+"Focus", ft.Focus)
-		}
-		// Default Contrast in C# is 100 (mapped to 1.0 in Go).
-		if ft.Contrast != 1 {
-			w.WriteFloat(dot+"Contrast", ft.Contrast)
-		}
+		w.WriteStr(dot+"StartColor", utils.FormatColor(ft.StartColor))
+		w.WriteStr(dot+"EndColor", utils.FormatColor(ft.EndColor))
+		w.WriteInt(dot+"Angle", ft.Angle)
+		w.WriteFloat(dot+"Focus", ft.Focus)
+		w.WriteFloat(dot+"Contrast", ft.Contrast)
 
 	case *style.GlassFill:
 		w.WriteStr(prefix, "Glass")
-		if ft.Color != transparent {
-			w.WriteStr(dot+"Color", utils.FormatColor(ft.Color))
-		}
-		// Default Blend is 0.2 (C# uses 20, but we map to 0–1).
-		if ft.Blend != 0.2 {
-			w.WriteFloat(dot+"Blend", ft.Blend)
-		}
-		// Default Hatch is true.
-		if !ft.Hatch {
-			w.WriteBool(dot+"Hatch", false)
-		}
+		w.WriteStr(dot+"Color", utils.FormatColor(ft.Color))
+		w.WriteFloat(dot+"Blend", ft.Blend)
+		w.WriteBool(dot+"Hatch", ft.Hatch)
 
 	case *style.HatchFill:
 		w.WriteStr(prefix, "Hatch")
-		if ft.ForeColor != transparent {
-			w.WriteStr(dot+"ForeColor", utils.FormatColor(ft.ForeColor))
-		}
-		if ft.BackColor != transparent {
-			w.WriteStr(dot+"BackColor", utils.FormatColor(ft.BackColor))
-		}
-		if ft.Style != 0 {
-			w.WriteStr(dot+"Style", formatHatchStyle(ft.Style))
-		}
+		w.WriteStr(dot+"ForeColor", utils.FormatColor(ft.ForeColor))
+		w.WriteStr(dot+"BackColor", utils.FormatColor(ft.BackColor))
+		w.WriteStr(dot+"Style", formatHatchStyle(ft.Style))
 
 	case *style.PathGradientFill:
 		w.WriteStr(prefix, "PathGradient")
-		if ft.CenterColor != transparent {
-			w.WriteStr(dot+"CenterColor", utils.FormatColor(ft.CenterColor))
-		}
-		if ft.EdgeColor != transparent {
-			w.WriteStr(dot+"EdgeColor", utils.FormatColor(ft.EdgeColor))
-		}
-		// Default style is Elliptic — only write when Rectangular.
-		if ft.Style != style.PathGradientElliptic {
-			w.WriteStr(dot+"Style", formatPathGradientStyle(ft.Style))
-		}
+		w.WriteStr(dot+"CenterColor", utils.FormatColor(ft.CenterColor))
+		w.WriteStr(dot+"EdgeColor", utils.FormatColor(ft.EdgeColor))
+		w.WriteStr(dot+"Style", formatPathGradientStyle(ft.Style))
 
 	case *style.TextureFill:
 		w.WriteStr(prefix, "Texture")
-		if ft.ImageWidth != 0 {
-			w.WriteInt(dot+"ImageWidth", ft.ImageWidth)
-		}
-		if ft.ImageHeight != 0 {
-			w.WriteInt(dot+"ImageHeight", ft.ImageHeight)
-		}
-		if ft.PreserveAspectRatio {
-			w.WriteBool(dot+"PreserveAspectRatio", true)
-		}
-		if ft.WrapMode != style.WrapModeTile {
-			w.WriteStr(dot+"WrapMode", formatWrapMode(ft.WrapMode))
-		}
-		if ft.ImageOffsetX != 0 {
-			w.WriteInt(dot+"ImageOffsetX", ft.ImageOffsetX)
-		}
-		if ft.ImageOffsetY != 0 {
-			w.WriteInt(dot+"ImageOffsetY", ft.ImageOffsetY)
-		}
+		w.WriteInt(dot+"ImageWidth", ft.ImageWidth)
+		w.WriteInt(dot+"ImageHeight", ft.ImageHeight)
+		w.WriteBool(dot+"PreserveAspectRatio", ft.PreserveAspectRatio)
+		w.WriteStr(dot+"WrapMode", formatWrapMode(ft.WrapMode))
+		w.WriteInt(dot+"ImageOffsetX", ft.ImageOffsetX)
+		w.WriteInt(dot+"ImageOffsetY", ft.ImageOffsetY)
 		// Write ImageIndex when set (BlobStore reference path).
 		// C# ref: Fills.cs lines 1062-1063.
 		if ft.ImageIndex >= 0 {

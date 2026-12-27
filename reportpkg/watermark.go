@@ -39,6 +39,11 @@ const (
 	WatermarkImageSizeTile
 )
 
+var (
+	watermarkRotationNames  = report.EnumNames("Horizontal", "Vertical", "ForwardDiagonal", "BackwardDiagonal")
+	watermarkImageSizeNames = report.EnumNames("Normal", "Center", "Stretch", "Zoom", "Tile")
+)
+
 // Watermark defines an optional background (or foreground) overlay printed on
 // every page of a ReportPage. It is the Go equivalent of FastReport.Watermark.
 type Watermark struct {
@@ -110,25 +115,23 @@ func (wm *Watermark) Assign(src *Watermark) {
 // Serialize writes Watermark properties that differ from defaults.
 // Properties are written with a "Watermark." prefix to match the FRX format.
 func (wm *Watermark) Serialize(w report.Writer) {
-	if !wm.Enabled {
-		return // nothing to write if not enabled
+	if wm.Enabled {
+		w.WriteBool("Watermark.Enabled", true)
 	}
-	w.WriteBool("Watermark.Enabled", true)
 	if wm.Text != "" {
 		w.WriteStr("Watermark.Text", wm.Text)
 	}
 	def := NewWatermark()
-	if wm.Font != def.Font {
-		w.WriteStr("Watermark.Font", style.FontToStr(wm.Font))
-	}
+	// C# always writes the font (Watermark.cs:299).
+	w.WriteStr("Watermark.Font", style.FontToStr(wm.Font))
 	if wm.TextRotation != def.TextRotation {
-		w.WriteInt("Watermark.TextRotation", int(wm.TextRotation))
+		w.WriteStr("Watermark.TextRotation", report.FormatEnum(int(wm.TextRotation), watermarkRotationNames))
 	}
 	if !wm.ShowTextOnTop {
 		w.WriteBool("Watermark.ShowTextOnTop", false)
 	}
 	if wm.ImageSize != def.ImageSize {
-		w.WriteInt("Watermark.ImageSize", int(wm.ImageSize))
+		w.WriteStr("Watermark.ImageSize", report.FormatEnum(int(wm.ImageSize), watermarkImageSizeNames))
 	}
 	if wm.ImageTransparency != 0 {
 		w.WriteFloat("Watermark.ImageTransparency", wm.ImageTransparency)
@@ -154,9 +157,9 @@ func (wm *Watermark) Deserialize(r report.Reader) {
 	if fs := r.ReadStr("Watermark.Font", ""); fs != "" {
 		wm.Font = style.FontFromStr(fs)
 	}
-	wm.TextRotation = WatermarkTextRotation(r.ReadInt("Watermark.TextRotation", int(WatermarkTextRotationForwardDiagonal)))
+	wm.TextRotation = WatermarkTextRotation(report.ReadEnum(r, "Watermark.TextRotation", int(WatermarkTextRotationForwardDiagonal), watermarkRotationNames))
 	wm.ShowTextOnTop = r.ReadBool("Watermark.ShowTextOnTop", true)
-	wm.ImageSize = WatermarkImageSize(r.ReadInt("Watermark.ImageSize", int(WatermarkImageSizeZoom)))
+	wm.ImageSize = WatermarkImageSize(report.ReadEnum(r, "Watermark.ImageSize", int(WatermarkImageSizeZoom), watermarkImageSizeNames))
 	wm.ImageTransparency = r.ReadFloat("Watermark.ImageTransparency", 0)
 	wm.ShowImageOnTop = r.ReadBool("Watermark.ShowImageOnTop", false)
 	if cs := r.ReadStr("Watermark.TextFill.Color", ""); cs != "" {

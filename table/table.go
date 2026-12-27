@@ -69,12 +69,18 @@ type TableBase struct {
 // NewTableBase creates a TableBase with defaults matching the C# constructor.
 // See FastReport.Table.TableBase constructor (TableBase.cs line 1384).
 func NewTableBase() *TableBase {
-	return &TableBase{
+	t := &TableBase{
 		BreakableComponent: *report.NewBreakableComponent(),
 		styles:             NewTableStyleCollection(),
 		repeatHeaders:      true, // C# default is true
 	}
+	t.SetCanGrow(true)
+	t.SetCanShrink(true)
+	t.SetTypeDefaults()
+	return t
 }
+
+var layoutNames = report.EnumNames("AcrossThenDown", "DownThenAcross", "Wrapped")
 
 // Styles returns the style deduplication collection owned by this table.
 // It is the Go equivalent of the internal FastReport.Table.TableBase.Styles property
@@ -767,7 +773,7 @@ func (t *TableBase) Serialize(w report.Writer) error {
 		w.WriteInt("FixedColumns", t.fixedColumns)
 	}
 	if t.layout != TableLayoutAcrossThenDown {
-		w.WriteInt("Layout", int(t.layout))
+		w.WriteStr("Layout", report.FormatEnum(int(t.layout), layoutNames))
 	}
 	if t.printOnParent {
 		w.WriteBool("PrintOnParent", true)
@@ -813,17 +819,7 @@ func (t *TableBase) Deserialize(r report.Reader) error {
 	}
 	t.fixedRows = r.ReadInt("FixedRows", 0)
 	t.fixedColumns = r.ReadInt("FixedColumns", 0)
-	// Layout can be stored as an int (0/1/2) or a string enum name
-	// ("AcrossThenDown"/"DownThenAcross"/"Wrapped") in FRX files.
-	layoutStr := r.ReadStr("Layout", "")
-	switch layoutStr {
-	case "Wrapped":
-		t.layout = TableLayoutWrapped
-	case "DownThenAcross":
-		t.layout = TableLayoutDownThenAcross
-	default:
-		t.layout = TableLayout(r.ReadInt("Layout", 0))
-	}
+	t.layout = TableLayout(report.ReadEnum(r, "Layout", 0, layoutNames))
 	t.printOnParent = r.ReadBool("PrintOnParent", false)
 	t.wrappedGap = r.ReadFloat("WrappedGap", 0)
 	t.repeatHeaders = r.ReadBool("RepeatHeaders", true) // C# default is true

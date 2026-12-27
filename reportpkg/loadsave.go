@@ -199,6 +199,7 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 	if err := r.Deserialize(rdr); err != nil {
 		return fmt.Errorf("report.LoadFrom: deserialize root: %w", err)
 	}
+	rdr.KeepUnsupported(r)
 
 	// Iterate child elements (pages, styles, dictionary, etc.)
 	for {
@@ -215,20 +216,18 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 			}
 			r.AddPage(pg)
 		case "DialogPage":
-			// DialogPage elements contain UI form controls used by the .NET
-			// designer. Deserialize them so the FRX loads without error, then
-			// discard — the engine never renders dialog pages.
-			dp := NewDialogPage()
-			_ = dp.Deserialize(rdr)
+			// The engine never shows dialog pages, but saving must not lose them.
+			rdr.KeepChild(r)
+			continue
 		case "Styles":
 			deserializeStyles(rdr, r.Styles())
 		case "Dictionary":
-			deserializeDictionary(rdr, r.Dictionary(), baseDir)
+			r.dictXML = deserializeDictionary(rdr, r.Dictionary(), baseDir)
 		case "ScriptText":
 			r.ScriptText = rdr.ReadInnerText()
 		default:
-			// Unknown top-level child — skip.
-			skipUnknown(rdr)
+			rdr.KeepUnknownChild(r)
+			continue
 		}
 		_ = rdr.FinishChild()
 	}
@@ -246,15 +245,17 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 
 	// Also read any other top-level report attributes present on the root.
 	_ = r.Deserialize(rdr)
+	rdr.KeepUnsupported(r)
 
 	if baseReportAttr == "" {
 		return fmt.Errorf("report.LoadFrom: <inherited> root element has no BaseReport attribute")
 	}
 
 	// Resolve the base report path relative to the directory of the current file.
-	basePath := baseReportAttr
-	if baseDir != "" && !filepath.IsAbs(baseReportAttr) {
-		basePath = filepath.Join(baseDir, baseReportAttr)
+	// C# accepts both separators on every system (Report.cs:1099).
+	basePath := filepath.FromSlash(strings.ReplaceAll(baseReportAttr, `\`, "/"))
+	if baseDir != "" && !filepath.IsAbs(basePath) {
+		basePath = filepath.Join(baseDir, basePath)
 	}
 	if basePath == "" || baseDir == "" {
 		return fmt.Errorf("report.LoadFrom: cannot resolve base report path %q (no directory context; use Load(filename) instead of LoadFrom)", baseReportAttr)
@@ -287,6 +288,16 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		}
 	}
 	r.loadWarnings = append(r.loadWarnings, base.LoadWarnings()...)
+	// Before the merge, after which both reports share dictionary items.
+	baseXML, err := base.saveToElement()
+	if err != nil {
+		return fmt.Errorf("report.LoadFrom: base report %q: %w", basePath, err)
+	}
+	r.baseXML = baseXML
+	r.BaseReportPath = baseReportAttr
+	if r.baseFile, err = filepath.Abs(basePath); err != nil {
+		return fmt.Errorf("report.LoadFrom: base report %q: %w", basePath, err)
+	}
 
 	// Deserialize the inherited file's child elements (pages, dictionary, etc.)
 	for {
@@ -322,17 +333,17 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 			}
 			r.AddPage(pg)
 		case "DialogPage":
-			// Deserialize and discard — dialog pages are not rendered.
-			dp := NewDialogPage()
-			_ = dp.Deserialize(rdr)
+			rdr.KeepChild(r)
+			continue
 		case "Styles":
 			deserializeStyles(rdr, r.Styles())
 		case "Dictionary":
-			deserializeDictionary(rdr, r.Dictionary(), baseDir)
+			r.dictXML = deserializeDictionary(rdr, r.Dictionary(), baseDir)
 		case "ScriptText":
 			r.ScriptText = rdr.ReadInnerText()
 		default:
-			skipUnknown(rdr)
+			rdr.KeepUnknownChild(r)
+			continue
 		}
 		_ = rdr.FinishChild()
 	}
@@ -340,6 +351,7 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 
 	// Merge base report into this (child) report.
 	r.ApplyBase(base)
+	r.dictXML = append(r.dictXML, base.dictXML...)
 	// C# loads the base first and then sets the attributes that the child has.
 	r.ConvertNulls = rdr.ReadBool("ConvertNulls", base.ConvertNulls)
 	r.DoublePass = rdr.ReadBool("DoublePass", base.DoublePass)
@@ -361,6 +373,7 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 	if err := pg.Deserialize(rdr); err != nil {
 		return nil, err
 	}
+	rdr.KeepUnsupported(pg)
 	pg.SetInherited(true)
 
 	for {
@@ -376,15 +389,15 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 		}
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			skipUnknown(rdr)
-			_ = rdr.FinishChild()
+			rdr.KeepUnknownChild(pg)
 			continue
 		}
 		if err2 := obj.Deserialize(rdr); err2 != nil {
 			_ = rdr.FinishChild()
 			return nil, fmt.Errorf("deserialize %s: %w", childType, err2)
 		}
-		deserializeChildren(rdr, obj)
+		rdr.KeepUnsupported(obj)
+		rdr.ReadChildren(obj)
 		_ = rdr.FinishChild()
 		pg.AddBandByTypeName(childType, obj)
 	}
@@ -414,6 +427,7 @@ func deserializePage(rdr *serial.Reader) (*ReportPage, error) {
 	if err := pg.Deserialize(rdr); err != nil {
 		return nil, err
 	}
+	rdr.KeepUnsupported(pg)
 
 	// Iterate bands and objects inside the page.
 	for {
@@ -423,17 +437,16 @@ func deserializePage(rdr *serial.Reader) (*ReportPage, error) {
 		}
 		obj, err := serial.DefaultRegistry.Create(childType)
 		if err != nil {
-			// Unknown type — skip.
-			skipUnknown(rdr)
-			_ = rdr.FinishChild()
+			rdr.KeepUnknownChild(pg)
 			continue
 		}
 		if err2 := obj.Deserialize(rdr); err2 != nil {
 			_ = rdr.FinishChild()
 			return nil, fmt.Errorf("deserialize %s: %w", childType, err2)
 		}
+		rdr.KeepUnsupported(obj)
 		// Walk children of this band/object too.
-		deserializeChildren(rdr, obj)
+		rdr.ReadChildren(obj)
 		_ = rdr.FinishChild()
 
 		// Attach band to page using the FRX type name.
@@ -442,62 +455,20 @@ func deserializePage(rdr *serial.Reader) (*ReportPage, error) {
 	return pg, nil
 }
 
-// deserializeChildren recursively reads child elements of obj using the registry.
-func deserializeChildren(rdr *serial.Reader, parent report.Base) {
-	type hasObjects interface {
-		Objects() *report.ObjectCollection
-	}
-	container, isContainer := parent.(hasObjects)
-	// Prefer AddChild (from report.Parent) when available. AddChild is aware of
-	// special children like ChildBand (sets b.child) vs regular objects
-	// (appended to b.objects).  Direct Objects().Add() would bypass this
-	// routing and always append to the objects slice.
-	parentAdder, hasAddChild := parent.(report.Parent)
-
-	for {
-		childType, ok := rdr.NextChild()
-		if !ok {
-			break
-		}
-		// Give the parent object a chance to handle the child itself (e.g.
-		// TextObject handles its own <Highlight> children this way).
-		if cd, isCD := parent.(report.ChildDeserializer); isCD {
-			if cd.DeserializeChild(childType, rdr) {
-				_ = rdr.FinishChild()
-				continue
-			}
-		}
-		child, err := serial.DefaultRegistry.Create(childType)
-		if err != nil {
-			skipUnknown(rdr)
-			_ = rdr.FinishChild()
-			continue
-		}
-		if err := child.Deserialize(rdr); err != nil {
-			rdr.AddWarning(err.Error())
-		}
-		deserializeChildren(rdr, child)
-		_ = rdr.FinishChild()
-
-		if hasAddChild {
-			parentAdder.AddChild(child)
-		} else if isContainer {
-			container.Objects().Add(child)
-		}
-	}
-}
-
-
 // deserializeDictionary reads the <Dictionary> element and populates the
 // report dictionary with Parameters, Relations, Totals, and data connections.
 // baseDir is the directory of the FRX file; it is used to resolve relative
 // file paths for CSV (and similar) data connections.
-func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir string) {
+// It returns the source of the elements for saving.
+func deserializeDictionary(parent *serial.Reader, dict *data.Dictionary, baseDir string) (saved []dictElement) {
 	for {
-		childType, ok := rdr.NextChild()
+		childType, ok := parent.NextChild()
 		if !ok {
 			break
 		}
+		el := parent.ReadElement()
+		_ = parent.FinishChild()
+		rdr := parent.ElementReader(el)
 		switch childType {
 		case "Parameter":
 			p := deserializeParameter(rdr)
@@ -505,6 +476,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 		case "Relation":
 			r := deserializeRelation(rdr)
 			dict.AddRelation(r)
+			saved = append(saved, dictElement{el: el, obj: r})
 		case "Total":
 			t := deserializeTotal(rdr)
 			dict.AddTotal(t)
@@ -527,37 +499,56 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
 			}
+			saved = append(saved, connectionElements(el, conn, sources)...)
 		case "CsvDataConnection":
 			conn, sources := deserializeCsvConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
 			}
+			saved = append(saved, connectionElements(el, conn, sources)...)
 		case "XmlDataConnection":
 			conn, sources := deserializeXmlConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
 			}
+			saved = append(saved, connectionElements(el, conn, sources)...)
 		case "TableDataSource":
 			// Top-level TableDataSource without a connection — load as a standalone source.
 			ts := deserializeTableDataSource(rdr, nil)
 			dict.AddDataSource(ts)
+			saved = append(saved, dictElement{el: el, obj: ts})
 		case "BusinessObjectDataSource":
 			// BusinessObjectDataSource elements declare data shapes for Go business
 			// objects. Register each one as an uninitialised BusinessObjectDataSource
 			// so the engine can resolve the alias at run time. Actual data must be
 			// bound via report.Dictionary().RegisterData (or equivalent) before running.
 			sources := deserializeBusinessObjectDataSource(rdr)
-			for _, ds := range sources {
+			for i, ds := range sources {
 				dict.AddDataSource(ds)
+				saved = append(saved, dictElement{el: el, obj: ds, nested: i > 0})
 			}
 		default:
-			// Unknown children are skipped.
 			skipUnknown(rdr)
+			saved = append(saved, dictElement{el: el})
 		}
-		_ = rdr.FinishChild()
 	}
+	return saved
+}
+
+// connectionElements returns the sources of a connection element and of the
+// data sources in it, which were created in the order of its children.
+func connectionElements(el *serial.Element, conn *data.DataConnectionBase, sources []data.DataSource) []dictElement {
+	saved := []dictElement{{el: el, obj: conn}}
+	for _, c := range el.Children {
+		e := dictElement{el: c, parent: conn}
+		if c.Name == "TableDataSource" && len(sources) > 0 {
+			e.obj, sources = sources[0], sources[1:]
+		}
+		saved = append(saved, e)
+	}
+	return saved
 }
 
 // isURL reports whether s is an http(s) address rather than a file path.
@@ -870,7 +861,7 @@ func deserializeXmlConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 		if ct == "TableDataSource" {
 			tableName := rdr.ReadStr("Name", "")
 			alias := rdr.ReadStr("Alias", tableName)
-			xPath := rdr.ReadStr("TableName", "")
+			xmlTable := rdr.ReadStr("TableName", "")
 			// Drain children.
 			for {
 				_, ok2 := rdr.NextChild()
@@ -882,7 +873,7 @@ func deserializeXmlConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 			ds := xmldata.New(tableName)
 			ds.SetFilePath(filePath)
 			ds.SetAlias(alias)
-			ds.SetRootPath(xPath)
+			ds.SetTableName(xmlTable)
 			sources = append(sources, ds)
 		} else {
 			skipUnknown(rdr)
@@ -1061,6 +1052,7 @@ func parseTotalType(s string) data.TotalType {
 // deserializeStyles reads the <Styles> element and populates the report's
 // StyleSheet with named Style entries.
 func deserializeStyles(rdr *serial.Reader, ss *style.StyleSheet) {
+	ss.Name = rdr.ReadStr("Name", "")
 	for {
 		childType, ok := rdr.NextChild()
 		if !ok {
@@ -1111,34 +1103,16 @@ func deserializeStyleEntry(rdr *serial.Reader) *style.StyleEntry {
 		e.TextColor = sf.Color
 		e.TextFill = nil // keep legacy path for solid text fills
 	}
-	// Border color (simple, all lines).
-	if s := rdr.ReadStr("Border.Color", ""); s != "" {
-		if c, err := utils.ParseColor(s); err == nil {
-			e.BorderColor = c
-			// Populate the Border struct too.
-			e.Border = *style.NewBorder()
-			e.Border.SetColor(c)
-		}
+	// C# StyleBase.Border and Font always have a value: a style without these
+	// attributes applies an empty border and the default font.
+	e.Border = *style.NewBorder()
+	report.DeserializeBorderInto(rdr, &e.Border)
+	if c, err := utils.ParseColor(rdr.ReadStr("Border.Color", "")); err == nil {
+		e.BorderColor = c
 	}
-	// Border lines visibility.
-	if s := rdr.ReadStr("Border.Lines", ""); s != "" {
-		if e.Border.Lines[0] == nil {
-			e.Border = *style.NewBorder()
-		}
-		e.Border.VisibleLines = parseBorderLines(s)
-	}
-	// Border shadow.
-	if rdr.ReadBool("Border.Shadow", false) {
-		if e.Border.Lines[0] == nil {
-			e.Border = *style.NewBorder()
-		}
-		e.Border.Shadow = true
-	}
-	// Font string.
+	e.Font = style.DefaultFont()
 	if s := rdr.ReadStr("Font", ""); s != "" {
 		e.Font = style.FontFromStr(s)
-		e.FontChanged = true
-		e.ApplyFont = true
 	}
 
 	// Drain children (none expected for Style).
@@ -1150,34 +1124,6 @@ func deserializeStyleEntry(rdr *serial.Reader) *style.StyleEntry {
 		_ = rdr.FinishChild()
 	}
 	return e
-}
-
-// parseBorderLines converts a comma-separated FRX BorderLines string.
-func parseBorderLines(s string) style.BorderLines {
-	if s == "" {
-		return style.BorderLinesNone
-	}
-	s = strings.TrimSpace(s)
-	if strings.EqualFold(s, "None") {
-		return style.BorderLinesNone
-	}
-	if strings.EqualFold(s, "All") {
-		return style.BorderLinesAll
-	}
-	var result style.BorderLines
-	for _, p := range strings.Split(s, ",") {
-		switch strings.TrimSpace(p) {
-		case "Left":
-			result |= style.BorderLinesLeft
-		case "Right":
-			result |= style.BorderLinesRight
-		case "Top":
-			result |= style.BorderLinesTop
-		case "Bottom":
-			result |= style.BorderLinesBottom
-		}
-	}
-	return result
 }
 
 // splitComma splits a comma-separated string into a trimmed slice.
@@ -1194,14 +1140,24 @@ func splitComma(s string) []string {
 
 // ── Save ──────────────────────────────────────────────────────────────────────
 
-// Save serializes the Report to a FRX file at filename.
+// Save serializes the Report to a FRX file at filename. The path of the base
+// report is written relative to that file, as in C# (Report.cs:1015).
 func (r *Report) Save(filename string) error {
+	basePath := r.BaseReportPath
+	if r.baseFile != "" {
+		if abs, err := filepath.Abs(filename); err == nil {
+			basePath = r.baseFile // stays absolute on another drive
+			if rel, err := filepath.Rel(filepath.Dir(abs), r.baseFile); err == nil {
+				basePath = filepath.ToSlash(rel)
+			}
+		}
+	}
 	f, err := os.Create(filename)
 	if err != nil {
 		return fmt.Errorf("report.Save: %w", err)
 	}
 	defer f.Close()
-	return r.SaveTo(f)
+	return r.saveTo(f, basePath)
 }
 
 // SaveToString serializes the Report to an FRX XML string.
@@ -1216,7 +1172,27 @@ func (r *Report) SaveToString() (string, error) {
 // SaveTo serializes the Report to an io.Writer as FRX XML.
 // If r.Compressed is true, the output is gzip-compressed.
 // Pages and their bands/objects are written as nested children via Report.Serialize().
+//
+// A report that was loaded with a base report is written as an <inherited>
+// element with the differences from it, as in C#. When it cannot be expressed
+// that way, e.g. because an object of the base was removed, the complete report
+// is written instead.
 func (r *Report) SaveTo(w io.Writer) error {
+	return r.saveTo(w, r.BaseReportPath)
+}
+
+func (r *Report) saveTo(w io.Writer, basePath string) error {
+	name, obj := "Report", report.Serializable(r)
+	if r.baseXML != nil {
+		full, err := r.saveToElement()
+		if err != nil {
+			return fmt.Errorf("report.SaveTo: %w", err)
+		}
+		if diff := diffFromBase(r.baseXML, full); diff != nil {
+			diff.Attrs["BaseReport"] = basePath
+			name, obj = diff.Name, diff
+		}
+	}
 	dst := w
 	if r.Compressed {
 		gz := gzip.NewWriter(w)
@@ -1227,8 +1203,23 @@ func (r *Report) SaveTo(w io.Writer) error {
 	if err := sw.WriteHeader(); err != nil {
 		return fmt.Errorf("report.SaveTo: write header: %w", err)
 	}
-	if err := sw.WriteObjectNamed("Report", r); err != nil {
+	if err := sw.WriteObjectNamed(name, obj); err != nil {
 		return fmt.Errorf("report.SaveTo: write report: %w", err)
 	}
 	return sw.Flush()
+}
+
+// saveToElement returns the complete report, with everything it inherits.
+func (r *Report) saveToElement() (*serial.Element, error) {
+	var buf bytes.Buffer
+	sw := serial.NewWriter(&buf)
+	if err := sw.WriteObjectNamed("Report", r); err != nil {
+		return nil, err
+	}
+	if err := sw.Flush(); err != nil {
+		return nil, err
+	}
+	rdr := serial.NewReader(&buf)
+	rdr.ReadObjectHeader()
+	return rdr.ReadElement(), rdr.Err()
 }

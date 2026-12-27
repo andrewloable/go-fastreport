@@ -78,8 +78,8 @@ func TestEvenStylePriority_SerializeUseAll(t *testing.T) {
 	if !ok {
 		t.Fatal("EvenStylePriority should be written when UseAll")
 	}
-	if v != int(StylePriorityUseAll) {
-		t.Errorf("EvenStylePriority serialized = %v, want %d", v, int(StylePriorityUseAll))
+	if v != "UseAll" {
+		t.Errorf("EvenStylePriority serialized = %v, want UseAll", v)
 	}
 }
 

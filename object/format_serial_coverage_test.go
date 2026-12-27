@@ -19,9 +19,8 @@ import (
 	"github.com/andrewloable/go-fastreport/serial"
 )
 
-// TestSerializeTextFormat_BooleanDefaults exercises BooleanFormat with default
-// TrueText="True" and FalseText="False". Neither `if v.TrueText != dflt.TrueText`
-// nor `if v.FalseText != dflt.FalseText` triggers a write.
+// TestSerializeTextFormat_BooleanDefaults: C# writes every property of a format
+// that is not General, also the defaults (BooleanFormat.Serialize).
 func TestSerializeTextFormat_BooleanDefaults(t *testing.T) {
 	orig := object.NewTextObject()
 	orig.SetFormat(format.NewBooleanFormat()) // TrueText="True", FalseText="False"
@@ -38,12 +37,11 @@ func TestSerializeTextFormat_BooleanDefaults(t *testing.T) {
 	if !strings.Contains(xml, `Format="Boolean"`) {
 		t.Errorf("expected Format=Boolean in XML:\n%s", xml)
 	}
-	// Default TrueText/FalseText are NOT written (they match the defaults).
-	if strings.Contains(xml, `Format.TrueText=`) {
-		t.Errorf("TrueText should NOT appear for default value:\n%s", xml)
+	if !strings.Contains(xml, `Format.TrueText="True"`) {
+		t.Errorf("TrueText missing:\n%s", xml)
 	}
-	if strings.Contains(xml, `Format.FalseText=`) {
-		t.Errorf("FalseText should NOT appear for default value:\n%s", xml)
+	if !strings.Contains(xml, `Format.FalseText="False"`) {
+		t.Errorf("FalseText missing:\n%s", xml)
 	}
 }
 
@@ -72,8 +70,8 @@ func TestSerializeTextFormat_CustomDefault(t *testing.T) {
 }
 
 // TestSerializeTextFormat_NumberAllDefaults exercises NumberFormat with all
-// default values (UseLocaleSettings=true, DecimalDigits=2, etc.). Only the
-// Format type string is written; all conditional branches skip their writes.
+// default values. C# writes UseLocale and DecimalDigits always, the separators
+// only without UseLocale (NumberFormat.Serialize).
 func TestSerializeTextFormat_NumberAllDefaults(t *testing.T) {
 	orig := object.NewTextObject()
 	orig.SetFormat(format.NewNumberFormat()) // UseLocaleSettings=true, DecimalDigits=2
@@ -89,9 +87,10 @@ func TestSerializeTextFormat_NumberAllDefaults(t *testing.T) {
 	if !strings.Contains(xml, `Format="Number"`) {
 		t.Errorf("expected Format=Number in XML:\n%s", xml)
 	}
-	// No Format.DecimalDigits (2 == default).
-	if strings.Contains(xml, `Format.DecimalDigits=`) {
-		t.Errorf("Format.DecimalDigits should NOT appear for default:\n%s", xml)
+	for _, attr := range []string{`Format.UseLocale="true"`, `Format.DecimalDigits="2"`} {
+		if !strings.Contains(xml, attr) {
+			t.Errorf("%s missing:\n%s", attr, xml)
+		}
 	}
 	// No UseLocaleSettings written (true is default for the write-false check).
 	if strings.Contains(xml, `Format.UseLocaleSettings=`) {

@@ -1,7 +1,6 @@
 package style
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -38,16 +37,32 @@ func FontEqual(a, b Font) bool {
 	return a.Name == b.Name && a.Size == b.Size && a.Style == b.Style
 }
 
-// FontToStr serialises a Font as "Name, Size, Style" (similar to .NET Font.ToString()).
+// FontToStr serialises a Font as C# does: "Name, 10pt, style=Bold, Italic".
 func FontToStr(f Font) string {
-	return fmt.Sprintf("%s, %.4g, %d", f.Name, f.Size, f.Style)
+	s := f.Name + ", " + strconv.FormatFloat(float64(f.Size), 'f', -1, 32) + "pt"
+	var names []string
+	for _, n := range []struct {
+		style FontStyle
+		name  string
+	}{
+		{FontStyleBold, "Bold"}, {FontStyleItalic, "Italic"},
+		{FontStyleUnderline, "Underline"}, {FontStyleStrikeout, "Strikeout"},
+	} {
+		if f.Style&n.style != 0 {
+			names = append(names, n.name)
+		}
+	}
+	if len(names) > 0 {
+		s += ", style=" + strings.Join(names, ", ")
+	}
+	return s
 }
 
 // FontFromStr parses a font string into a Font value.
 //
 // Two formats are accepted:
 //
-//   - Go round-trip format produced by FontToStr: "Name, Size, StyleInt"
+//   - the format that older versions of this library wrote: "Name, Size, StyleInt"
 //     e.g. "Arial, 10, 0"
 //
 //   - FRX format produced by FastReport .NET: "Name, Sizept, style=StyleName"

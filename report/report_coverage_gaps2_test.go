@@ -470,7 +470,7 @@ func TestReportComponentBaseSerialize_AllGuardsTrue(t *testing.T) {
 	rc.SetCanGrow(true)
 	rc.SetCanShrink(true)
 	rc.SetGrowToBottom(true)
-	rc.SetShiftMode(ShiftAlways)
+	rc.SetShiftMode(ShiftNever)
 	rc.SetPrintOn(PrintOnFirstPage)
 	rc.SetPageBreak(true)
 	rc.SetStyleName("S1")
@@ -529,8 +529,8 @@ func TestReportComponentBaseDeserialize_Defaults(t *testing.T) {
 	if rc.GrowToBottom() {
 		t.Error("GrowToBottom default should be false")
 	}
-	if rc.ShiftMode() != ShiftNever {
-		t.Errorf("ShiftMode default = %d, want ShiftNever", rc.ShiftMode())
+	if rc.ShiftMode() != ShiftAlways {
+		t.Errorf("ShiftMode default = %d, want ShiftAlways", rc.ShiftMode())
 	}
 	if rc.PrintOn() != PrintOnAllPages {
 		t.Errorf("PrintOn default = %d, want PrintOnAllPages", rc.PrintOn())

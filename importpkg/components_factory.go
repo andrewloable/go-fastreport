@@ -18,6 +18,7 @@ package importpkg
 //	text := importpkg.CreateTextObject("Text1", title)
 
 import (
+	"strings"
 	"unicode"
 
 	"github.com/andrewloable/go-fastreport/band"
@@ -589,7 +590,8 @@ func ensureBaseName(obj utils.ObjectNamer) {
 		return
 	}
 	if tn, ok := obj.(typeNamed); ok {
-		name := tn.TypeName()
+		// C# names bands without the suffix (BandBase.cs:989).
+		name := strings.TrimSuffix(tn.TypeName(), "Band")
 		if name != "" {
 			if b, ok := obj.(interface{ SetBaseName(string) }); ok {
 				b.SetBaseName(name)

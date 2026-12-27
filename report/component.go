@@ -3,6 +3,8 @@ package report
 import (
 	"math"
 	"strings"
+
+	"github.com/andrewloable/go-fastreport/style"
 )
 
 // AnchorStyle specifies which edges of the parent an object is anchored to.
@@ -80,6 +82,19 @@ type ComponentBase struct {
 	// C# reference: ComponentBase.cs field "private string tag" and
 	// Serialize() "if (Tag != c.Tag) writer.WriteStr("Tag", Tag)".
 	tag string
+
+	// defaults holds the property defaults of the object's type, see
+	// ReportComponentBase.SetTypeDefaults.
+	defaults typeDefaults
+}
+
+// typeDefaults holds properties whose default differs between object types.
+// Like C#, only values that differ from the default are saved.
+type typeDefaults struct {
+	width, height      float32
+	canGrow, canShrink bool
+	shiftMode          ShiftMode
+	border             *style.Border // nil for a plain new Border
 }
 
 // NewComponentBase creates a ComponentBase with default values:
@@ -304,6 +319,12 @@ func (c *ComponentBase) CalcVisibleExpression(expression string, calc func(strin
 	return true
 }
 
+// SetTypeDefaults takes the current size as the default of the object's type,
+// see ReportComponentBase.SetTypeDefaults.
+func (c *ComponentBase) SetTypeDefaults() {
+	c.defaults.width, c.defaults.height = c.width, c.height
+}
+
 // Serialize writes ComponentBase properties that differ from defaults.
 func (c *ComponentBase) Serialize(w Writer) error {
 	if err := c.BaseObject.Serialize(w); err != nil {
@@ -315,10 +336,10 @@ func (c *ComponentBase) Serialize(w Writer) error {
 	if c.top != 0 {
 		w.WriteFloat("Top", c.top)
 	}
-	if c.width != 0 {
+	if c.width != c.defaults.width {
 		w.WriteFloat("Width", c.width)
 	}
-	if c.height != 0 {
+	if c.height != c.defaults.height {
 		w.WriteFloat("Height", c.height)
 	}
 	if !c.visible {
@@ -334,10 +355,10 @@ func (c *ComponentBase) Serialize(w Writer) error {
 		w.WriteStr("PrintableExpression", c.printableExpression)
 	}
 	if c.anchor != AnchorDefault {
-		w.WriteInt("Anchor", int(c.anchor))
+		w.WriteStr("Anchor", FormatEnum(int(c.anchor), anchorValues))
 	}
 	if c.dock != DockNone {
-		w.WriteInt("Dock", int(c.dock))
+		w.WriteStr("Dock", FormatEnum(int(c.dock), dockValues))
 	}
 	if c.groupIndex != 0 {
 		w.WriteInt("GroupIndex", c.groupIndex)
@@ -355,14 +376,14 @@ func (c *ComponentBase) Deserialize(r Reader) error {
 	}
 	c.left = r.ReadFloat("Left", 0)
 	c.top = r.ReadFloat("Top", 0)
-	c.width = r.ReadFloat("Width", 0)
-	c.height = r.ReadFloat("Height", 0)
+	c.width = r.ReadFloat("Width", c.defaults.width)
+	c.height = r.ReadFloat("Height", c.defaults.height)
 	c.visible = r.ReadBool("Visible", true)
 	c.printable = r.ReadBool("Printable", true)
 	c.visibleExpression = r.ReadStr("VisibleExpression", "")
 	c.printableExpression = r.ReadStr("PrintableExpression", "")
-	c.anchor = AnchorStyle(r.ReadInt("Anchor", int(AnchorDefault)))
-	c.dock = DockStyle(r.ReadInt("Dock", int(DockNone)))
+	c.anchor = AnchorStyle(ReadEnum(r, "Anchor", int(AnchorDefault), anchorValues))
+	c.dock = DockStyle(ReadEnum(r, "Dock", int(DockNone), dockValues))
 	c.groupIndex = r.ReadInt("GroupIndex", 0)
 	c.tag = r.ReadStr("Tag", "")
 	return nil

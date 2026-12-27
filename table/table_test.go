@@ -384,7 +384,7 @@ func TestTableObject_Serialize_ContainsKeyAttributes(t *testing.T) {
 		`TableObject`,
 		`Name="Table1"`,
 		`FixedRows="2"`,
-		`Layout="2"`, // TableLayoutWrapped = 2
+		`Layout="Wrapped"`, // TableLayoutWrapped = 2
 		`ManualBuildEvent="BuildTable"`,
 	} {
 		if !strings.Contains(xml, want) {

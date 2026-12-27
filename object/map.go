@@ -139,6 +139,11 @@ func (m *MapObject) Serialize(w report.Writer) error {
 	if m.OffsetY != 0 {
 		w.WriteFloat("OffsetY", m.OffsetY)
 	}
+	for _, layer := range m.Layers {
+		if err := w.WriteObject(layer); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -157,14 +162,7 @@ func (m *MapObject) DeserializeChild(childType string, r report.Reader) bool {
 	if childType == "MapLayer" {
 		layer := NewMapLayer()
 		_ = layer.Deserialize(r)
-		// Drain any grandchildren.
-		for {
-			_, ok := r.NextChild()
-			if !ok {
-				break
-			}
-			if r.FinishChild() != nil { break }
-		}
+		readChildren(r, layer, nil)
 		m.Layers = append(m.Layers, layer)
 		return true
 	}

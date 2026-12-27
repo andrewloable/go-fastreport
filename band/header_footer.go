@@ -56,7 +56,7 @@ func (h *HeaderFooterBandBase) Serialize(w report.Writer) error {
 	if err := h.serializeAttrs(w); err != nil {
 		return err
 	}
-	return h.BandBase.serializeChildren(w)
+	return h.BandBase.serializeChildren(w, nil)
 }
 
 // Deserialize reads HeaderFooterBandBase properties.

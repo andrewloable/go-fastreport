@@ -1,13 +1,16 @@
 package reportpkg
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/object"
 	"github.com/andrewloable/go-fastreport/report"
+	"github.com/andrewloable/go-fastreport/serial"
 	"github.com/andrewloable/go-fastreport/table"
 )
 
@@ -134,5 +137,78 @@ func TestLoadInherited_BaseFromCallbackIsNotChanged(t *testing.T) {
 	}
 	if got := base.FindObject("t").(*object.TextObject).Text(); got != "base" {
 		t.Errorf("base object was changed to %q", got)
+	}
+}
+
+// A saved inherited report keeps the link to its base and holds only the
+// differences, which give the same report when it is loaded again.
+func TestSaveInherited(t *testing.T) {
+	load := func(t *testing.T) (*Report, string) {
+		t.Helper()
+		dir := writeFiles(t, map[string]string{"base.frx": inheritObjectsBase, "child.frx": strings.Replace(inheritObjectsChild, `"base.frx"`, `".\base.frx"`, 1)})
+		r := NewReport()
+		if err := r.Load(filepath.Join(dir, "child.frx")); err != nil {
+			t.Fatal(err)
+		}
+		return r, dir
+	}
+	complete := func(t *testing.T, r *Report) *serial.Element {
+		t.Helper()
+		el, err := r.saveToElement()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return el
+	}
+
+	r, dir := load(t)
+	text := object.NewTextObject()
+	text.SetName("added")
+	r.FindObject("D").(report.Parent).AddChild(text)
+	r.FindObject("t2").(*object.TextObject).SetText("changed")
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "sub", "copy.frx")
+	if err := r.Save(file); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`<inherited BaseReport="../base.frx"`, `<inherited Name="t2" Text="changed">`, `<inherited Name="P2">`} {
+		if !strings.Contains(string(saved), want) {
+			t.Errorf("saved file lacks %s:\n%s", want, saved)
+		}
+	}
+	again := NewReport()
+	if err := again.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	// ZOrder only positions a new object of an inherited parent.
+	var strip func(e *serial.Element)
+	strip = func(e *serial.Element) {
+		delete(e.Attrs, "ZOrder")
+		for _, c := range e.Children {
+			strip(c)
+		}
+	}
+	want, got := complete(t, r), complete(t, again)
+	strip(want)
+	strip(got)
+	if !equalElements(want, got) {
+		t.Errorf("reloaded report differs:\n%s", saved)
+	}
+
+	// An inherited report cannot say that an object of the base is gone.
+	r, _ = load(t)
+	r.RemovePage(r.FindPage("P2"))
+	s, err := r.SaveToString()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, "<Report ") || strings.Contains(s, "P2") {
+		t.Errorf("want a complete report without P2:\n%s", s)
 	}
 }

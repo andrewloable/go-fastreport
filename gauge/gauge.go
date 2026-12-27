@@ -370,6 +370,7 @@ func NewLinearGauge() *LinearGauge {
 	}
 	g.SetWidth(8 * units.Centimeters)
 	g.SetHeight(2 * units.Centimeters)
+	g.SetTypeDefaults()
 	return g
 }
 
@@ -469,6 +470,22 @@ type RadialGauge struct {
 	GradientAutoRotate bool
 }
 
+// C# names of RadialGaugeType and RadialGaugePosition, which are flags.
+var (
+	radialTypeNames = []report.EnumValue{
+		{Name: "Circle", Value: int(RadialGaugeTypeCircle)},
+		{Name: "Semicircle", Value: int(RadialGaugeTypeSemicircle)},
+		{Name: "Quadrant", Value: int(RadialGaugeTypeQuadrant)},
+	}
+	radialPositionNames = []report.EnumValue{
+		{Name: "None", Value: int(RadialGaugePositionNone)},
+		{Name: "Top", Value: int(RadialGaugePositionTop)},
+		{Name: "Bottom", Value: int(RadialGaugePositionBottom)},
+		{Name: "Left", Value: int(RadialGaugePositionLeft)},
+		{Name: "Right", Value: int(RadialGaugePositionRight)},
+	}
+)
+
 // NewRadialGauge creates a RadialGauge with a 270-degree clockwise sweep (135°→45°).
 // This matches the C# RadialScale layout: minimum at lower-left (135°), maximum at
 // lower-right (45°), midpoint at top (-90°/270°).
@@ -485,6 +502,7 @@ func NewRadialGauge() *RadialGauge {
 	}
 	g.SetWidth(4 * units.Centimeters)
 	g.SetHeight(4 * units.Centimeters)
+	g.SetTypeDefaults()
 	return g
 }
 
@@ -528,10 +546,10 @@ func (g *RadialGauge) Serialize(w report.Writer) error {
 		w.WriteFloat("EndAngle", float32(g.EndAngle))
 	}
 	if g.GaugeType != RadialGaugeTypeCircle {
-		w.WriteInt("GaugeType", int(g.GaugeType))
+		w.WriteStr("Type", report.FormatEnum(int(g.GaugeType), radialTypeNames))
 	}
 	if g.Position != RadialGaugePositionNone {
-		w.WriteInt("Position", int(g.Position))
+		w.WriteStr("Position", report.FormatEnum(int(g.Position), radialPositionNames))
 	}
 	if g.SemicircleOffsetRatio != 1 {
 		w.WriteFloat("SemicircleOffsetRatio", float32(g.SemicircleOffsetRatio))
@@ -556,8 +574,9 @@ func (g *RadialGauge) Deserialize(r report.Reader) error {
 	}
 	g.StartAngle = float64(r.ReadFloat("StartAngle", 135))
 	g.EndAngle = float64(r.ReadFloat("EndAngle", 45))
-	g.GaugeType = RadialGaugeType(r.ReadInt("GaugeType", int(RadialGaugeTypeCircle)))
-	g.Position = RadialGaugePosition(r.ReadInt("Position", int(RadialGaugePositionNone)))
+	g.GaugeType = RadialGaugeType(report.ReadEnum(r, "Type",
+		r.ReadInt("GaugeType", int(RadialGaugeTypeCircle)), radialTypeNames)) // GaugeType: older Go files
+	g.Position = RadialGaugePosition(report.ReadEnum(r, "Position", int(RadialGaugePositionNone), radialPositionNames))
 	g.SemicircleOffsetRatio = float64(r.ReadFloat("SemicircleOffsetRatio", 1))
 	g.GradientAutoRotate = r.ReadBool("GradientAutoRotate", true)
 	return nil
@@ -618,6 +637,7 @@ func NewSimpleGauge() *SimpleGauge {
 	}
 	g.SetWidth(8 * units.Centimeters)
 	g.SetHeight(2 * units.Centimeters)
+	g.SetTypeDefaults()
 	return g
 }
 
@@ -749,6 +769,7 @@ func NewSimpleProgressGauge() *SimpleProgressGauge {
 	b := g.Border()
 	b.VisibleLines = style.BorderLinesAll
 	g.SetBorder(b)
+	g.SetTypeDefaults()
 	return g
 }
 

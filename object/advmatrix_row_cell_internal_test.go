@@ -352,16 +352,3 @@ func TestDeserializeChild_Rows_FinishChildError(t *testing.T) {
 		t.Errorf("expected 1 row descriptor, got %d", len(a.Rows))
 	}
 }
-
-// ── formatBorderLinesStr: None case (BorderLinesNone = 0) ─────────────────────
-// The outer condition in AdvMatrixCell.Serialize requires VisibleLines != 0
-// before calling formatBorderLinesStr. Therefore the "None" case in the switch
-// can only be reached if it is called directly.
-// This test exercises it by calling the private function directly.
-
-func TestFormatBorderLinesStr_NoneCase(t *testing.T) {
-	result := formatBorderLinesStr(0) // BorderLinesNone = 0
-	if result != "None" {
-		t.Errorf("expected \"None\" for BorderLinesNone, got %q", result)
-	}
-}

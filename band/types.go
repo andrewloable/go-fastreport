@@ -113,7 +113,7 @@ func NewReportTitleBand() *ReportTitleBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*ReportTitleBand) TypeName() string { return "ReportTitle" }
+func (*ReportTitleBand) TypeName() string { return "ReportTitleBand" }
 
 // ReportSummaryBand prints once at the end of a report.
 // It is the Go equivalent of FastReport.ReportSummaryBand.
@@ -127,7 +127,7 @@ func NewReportSummaryBand() *ReportSummaryBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*ReportSummaryBand) TypeName() string { return "ReportSummary" }
+func (*ReportSummaryBand) TypeName() string { return "ReportSummaryBand" }
 
 // PageHeaderBand prints at the top of each report page.
 // It is the Go equivalent of FastReport.PageHeaderBand.
@@ -143,7 +143,7 @@ func NewPageHeaderBand() *PageHeaderBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*PageHeaderBand) TypeName() string { return "PageHeader" }
+func (*PageHeaderBand) TypeName() string { return "PageHeaderBand" }
 
 // PageFooterBand prints at the bottom of each report page.
 // It is the Go equivalent of FastReport.PageFooterBand.
@@ -159,7 +159,7 @@ func NewPageFooterBand() *PageFooterBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*PageFooterBand) TypeName() string { return "PageFooter" }
+func (*PageFooterBand) TypeName() string { return "PageFooterBand" }
 
 // ColumnHeaderBand prints at the top of each column in a multi-column layout.
 // It is the Go equivalent of FastReport.ColumnHeaderBand.
@@ -176,7 +176,7 @@ func NewColumnHeaderBand() *ColumnHeaderBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*ColumnHeaderBand) TypeName() string { return "ColumnHeader" }
+func (*ColumnHeaderBand) TypeName() string { return "ColumnHeaderBand" }
 
 // ColumnFooterBand prints at the bottom of each column.
 // It is the Go equivalent of FastReport.ColumnFooterBand.
@@ -193,7 +193,7 @@ func NewColumnFooterBand() *ColumnFooterBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*ColumnFooterBand) TypeName() string { return "ColumnFooter" }
+func (*ColumnFooterBand) TypeName() string { return "ColumnFooterBand" }
 
 // DataHeaderBand prints before the data rows of a DataBand.
 // It is the Go equivalent of FastReport.DataHeaderBand.
@@ -207,7 +207,7 @@ func NewDataHeaderBand() *DataHeaderBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*DataHeaderBand) TypeName() string { return "DataHeader" }
+func (*DataHeaderBand) TypeName() string { return "DataHeaderBand" }
 
 // DataFooterBand prints after the data rows of a DataBand.
 // It is the Go equivalent of FastReport.DataFooterBand.
@@ -221,7 +221,7 @@ func NewDataFooterBand() *DataFooterBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*DataFooterBand) TypeName() string { return "DataFooter" }
+func (*DataFooterBand) TypeName() string { return "DataFooterBand" }
 
 // GroupFooterBand prints at the end of a group.
 // It is the Go equivalent of FastReport.GroupFooterBand.
@@ -235,7 +235,7 @@ func NewGroupFooterBand() *GroupFooterBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*GroupFooterBand) TypeName() string { return "GroupFooter" }
+func (*GroupFooterBand) TypeName() string { return "GroupFooterBand" }
 
 // OverlayBand prints on top of all other band content on a page.
 // It is the Go equivalent of FastReport.OverlayBand.
@@ -251,7 +251,7 @@ func NewOverlayBand() *OverlayBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*OverlayBand) TypeName() string { return "Overlay" }
+func (*OverlayBand) TypeName() string { return "OverlayBand" }
 
 // -----------------------------------------------------------------------
 // SortOrder enum (used by GroupHeaderBand)
@@ -337,7 +337,7 @@ func NewGroupHeaderBand() *GroupHeaderBand {
 }
 
 // TypeName returns the FRX element name for this band.
-func (*GroupHeaderBand) TypeName() string { return "GroupHeader" }
+func (*GroupHeaderBand) TypeName() string { return "GroupHeaderBand" }
 
 // NestedGroup returns the inner (nested) group header band.
 func (g *GroupHeaderBand) NestedGroup() *GroupHeaderBand { return g.nestedGroup }
@@ -510,7 +510,7 @@ func (g *GroupHeaderBand) Serialize(w report.Writer) error {
 	if g.resetPageNumber {
 		w.WriteBool("ResetPageNumber", true)
 	}
-	if err := g.BandBase.serializeChildren(w); err != nil {
+	if err := g.BandBase.serializeChildren(w, nil); err != nil {
 		return err
 	}
 	// Write special child bands not in the objects collection.
@@ -631,6 +631,9 @@ type DataBand struct {
 	relationName string
 }
 
+// defaultIndent is the C# default of DataBand.Indent (DataBand.cs:623).
+const defaultIndent = 37.8
+
 // NewDataBand creates a DataBand with defaults.
 func NewDataBand() *DataBand {
 	b := NewBandBase()
@@ -640,11 +643,13 @@ func NewDataBand() *DataBand {
 	return &DataBand{
 		BandBase: *b,
 		columns:  NewBandColumns(),
+		indent:   defaultIndent,
+		rowCount: 1,
 	}
 }
 
 // TypeName returns the FRX element name for this band.
-func (*DataBand) TypeName() string { return "Data" }
+func (*DataBand) TypeName() string { return "DataBand" }
 
 // DataSourceAlias returns the alias string from the FRX DataSource attribute.
 // The engine resolves this to a live DataSource from the report Dictionary.
@@ -872,8 +877,6 @@ func (d *DataBand) Assign(src *DataBand) {
 	d.relationName = src.relationName
 }
 
-// Serialize writes DataBand properties that differ from defaults.
-// Attributes are written before child objects (required by the streaming XML encoder).
 // AddChild routes deserialized child bands to the correct DataBand field.
 // Mirrors C# DataBand.AddChild (DataBand.cs).
 func (d *DataBand) AddChild(child report.Base) {
@@ -889,12 +892,20 @@ func (d *DataBand) AddChild(child report.Base) {
 	}
 }
 
+// Serialize writes DataBand properties that differ from defaults.
 func (d *DataBand) Serialize(w report.Writer) error {
 	// Write BandBase + parent attrs first (no children yet).
 	if err := d.BandBase.serializeAttrs(w); err != nil {
 		return err
 	}
 	// DataBand-specific attrs.
+	source := d.dataSourceAlias
+	if ds, ok := d.dataSource.(interface{ Name() string }); ok && source == "" {
+		source = ds.Name()
+	}
+	if source != "" {
+		w.WriteStr("DataSource", source)
+	}
 	if d.filter != "" {
 		w.WriteStr("Filter", d.filter)
 	}
@@ -916,7 +927,7 @@ func (d *DataBand) Serialize(w report.Writer) error {
 	if d.parentIDColumn != "" {
 		w.WriteStr("ParentIdColumn", d.parentIDColumn)
 	}
-	if d.indent != 0 {
+	if d.indent != defaultIndent {
 		w.WriteFloat("Indent", d.indent)
 	}
 	if d.keepSummary {
@@ -950,26 +961,18 @@ func (d *DataBand) Serialize(w report.Writer) error {
 	if d.columns.MinRowCount != 0 {
 		w.WriteInt("Columns.MinRowCount", d.columns.MinRowCount)
 	}
-	// Write <Sort> child collection before band object children.
-	if len(d.sort) > 0 {
-		sc := &sortCollection{items: d.sort}
-		if err := w.WriteObjectNamed("Sort", sc); err != nil {
-			return err
-		}
-	}
-	// Write child objects after all attrs.
-	if err := d.BandBase.serializeChildren(w); err != nil {
+	// Mirrors C# DataBand.GetChildObjects; the sort follows (DataBand.cs:501).
+	if err := d.BandBase.serializeChildren(w, d.header); err != nil {
 		return err
-	}
-	// Write header/footer sub-bands not in the objects collection.
-	// Mirrors C# DataBand.GetChildObjects.
-	if d.header != nil {
-		if err := w.WriteObject(d.header); err != nil {
-			return err
-		}
 	}
 	if d.footer != nil {
 		if err := w.WriteObject(d.footer); err != nil {
+			return err
+		}
+	}
+	if len(d.sort) > 0 {
+		sc := &sortCollection{items: d.sort}
+		if err := w.WriteObjectNamed("Sort", sc); err != nil {
 			return err
 		}
 	}
@@ -1005,7 +1008,7 @@ func (d *DataBand) Deserialize(r report.Reader) error {
 	d.keepDetail = r.ReadBool("KeepDetail", false)
 	d.idColumn = r.ReadStr("IdColumn", "")
 	d.parentIDColumn = r.ReadStr("ParentIdColumn", "")
-	d.indent = r.ReadFloat("Indent", 0)
+	d.indent = r.ReadFloat("Indent", defaultIndent)
 	d.keepSummary = r.ReadBool("KeepSummary", false)
 	d.collectChildRows = r.ReadBool("CollectChildRows", false)
 	d.resetPageNumber = r.ReadBool("ResetPageNumber", false)

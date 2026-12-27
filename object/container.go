@@ -243,8 +243,9 @@ func (c *CheckBoxObject) Serialize(w report.Writer) error {
 	if err := c.ReportComponentBase.Serialize(w); err != nil {
 		return err
 	}
-	if c.isChecked {
-		w.WriteBool("Checked", true)
+	// The C# default is true (CheckBoxObject constructor).
+	if !c.isChecked {
+		w.WriteBool("Checked", false)
 	}
 	if c.checkedSymbol != CheckedSymbolCheck {
 		w.WriteStr("CheckedSymbol", formatCheckedSymbol(c.checkedSymbol))

@@ -153,6 +153,9 @@ func (b *Code93Barcode) GetPattern() (string, error) {
 // Mirrors C# LinearBarcodeBase.CalcCheckSum (Barcode93.cs uses CalcCheckSum inherited property).
 func (b *Code93Barcode) SetCalcCheckSum(v bool) { b.IncludeChecksum = v }
 
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (b *Code93Barcode) GetCalcCheckSum() bool { return b.IncludeChecksum }
+
 // IsNumeric returns false — Code93 encodes alphanumeric characters.
 // Mirrors C# Barcode93.IsNumeric (Barcode93.cs:80-83).
 func (b *Code93Barcode) IsNumeric() bool { return false }

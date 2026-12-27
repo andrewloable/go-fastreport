@@ -65,18 +65,7 @@ func (e *StyleEntry) Assign(src *StyleEntry) {
 	}
 	e.Name = src.Name
 	e.ApplyBorder = src.ApplyBorder
-	e.Border = src.Border // Border is a value type with a pointer slice; use Clone below
-	if src.Border.Lines[0] != nil {
-		cloned := *NewBorder()
-		for i := range src.Border.Lines {
-			if src.Border.Lines[i] != nil {
-				*cloned.Lines[i] = *src.Border.Lines[i]
-			}
-		}
-		cloned.VisibleLines = src.Border.VisibleLines
-		cloned.Shadow = src.Border.Shadow
-		e.Border = cloned
-	}
+	e.Border = *src.Border.Clone()
 	e.ApplyFill = src.ApplyFill
 	if src.Fill != nil {
 		e.Fill = src.Fill.Clone()
@@ -143,6 +132,8 @@ func (e *StyleEntry) EffectiveTextFill() Fill {
 // Name lookups are case-insensitive to match C# StyleCollection.IndexOf(string)
 // which uses String.Compare(s.Name, value, ignoreCase: true).
 type StyleSheet struct {
+	// Name is the name of the collection, C# StyleCollection.Name.
+	Name string
 	// entries is keyed by the lower-cased name for case-insensitive lookup.
 	entries map[string]*StyleEntry
 	// order stores the original (non-lowercased) registration names so that

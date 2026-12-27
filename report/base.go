@@ -94,7 +94,24 @@ type BaseObject struct {
 	objectState  ObjectState
 	tag          any
 	zOrder       int
+	UnsupportedStore
 }
+
+// Unsupported holds the attributes and child elements of an object's FRX
+// element that this library does not implement. They are saved unchanged.
+type Unsupported struct {
+	Attrs    map[string]string
+	Children []Serializable
+}
+
+// UnsupportedStore keeps an Unsupported value. BaseObject embeds it.
+type UnsupportedStore struct{ unsupported *Unsupported }
+
+// Unsupported returns what loading the object did not understand, or nil.
+func (s *UnsupportedStore) Unsupported() *Unsupported { return s.unsupported }
+
+// SetUnsupported replaces the value that Unsupported returns.
+func (s *UnsupportedStore) SetUnsupported(u *Unsupported) { s.unsupported = u }
 
 // NewBaseObject creates a BaseObject with DefaultFlags applied.
 func NewBaseObject() *BaseObject {
@@ -287,16 +304,15 @@ func HasParent(obj Base, ancestor Parent) bool {
 
 // --- Serialization ---
 
-// Serialize writes the object's Name, Restrictions, and Flags to w when they differ from defaults.
+// Serialize writes the object's Name and Restrictions to w when they differ from
+// defaults. Flags are not written: C# has no setter for them and reports an
+// error when it loads a file that has them.
 func (b *BaseObject) Serialize(w Writer) error {
 	if b.name != "" {
 		w.WriteStr("Name", b.name)
 	}
 	if b.restrictions != RestrictionsNone {
-		w.WriteInt("Restrictions", int(b.restrictions))
-	}
-	if b.flags != DefaultFlags {
-		w.WriteInt("Flags", int(b.flags))
+		w.WriteStr("Restrictions", FormatEnum(int(b.restrictions), restrictionValues))
 	}
 	return nil
 }
@@ -304,7 +320,7 @@ func (b *BaseObject) Serialize(w Writer) error {
 // Deserialize reads Name, Restrictions, and Flags from r.
 func (b *BaseObject) Deserialize(r Reader) error {
 	b.name = r.ReadStr("Name", b.name)
-	b.restrictions = Restrictions(r.ReadInt("Restrictions", int(b.restrictions)))
+	b.restrictions = Restrictions(ReadEnum(r, "Restrictions", int(b.restrictions), restrictionValues))
 	b.flags = ObjectFlags(r.ReadInt("Flags", int(b.flags)))
 	return nil
 }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/expr"
@@ -124,6 +126,9 @@ func (b *BaseBarcodeImpl) WBROverride() float32 { return b.wideBarRatioOverride 
 // Implements the colorSetter interface used during FRX deserialization.
 // C# ref: LinearBarcodeBase.Color property (LinearBarcodeBase.cs:69).
 func (b *BaseBarcodeImpl) SetBarcodeColor(c color.RGBA) { b.Color = c }
+
+// BarcodeColor returns the bar color.
+func (b *BaseBarcodeImpl) BarcodeColor() color.RGBA { return b.Color }
 
 // clampedWBR returns the effective WideBarRatio: the override if non-zero,
 // otherwise typeDefault; the chosen value is then clamped to [ratioMin, ratioMax].
@@ -254,6 +259,9 @@ func NewCode39Barcode() *Code39Barcode {
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 // C# Barcode.CalcCheckSum attribute controls whether a check digit is appended.
 func (c *Code39Barcode) SetCalcCheckSum(v bool) { c.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (c *Code39Barcode) GetCalcCheckSum() bool { return c.CalcChecksum }
 
 // Encode validates and stores text for Code39 encoding.
 func (c *Code39Barcode) Encode(text string) error {
@@ -391,6 +399,8 @@ type BarcodeObject struct {
 	showText bool
 	// padding is the interior padding around the barcode.
 	padding Padding
+	// loadedName is the Barcode attribute of the FRX file.
+	loadedName string
 	// zoom scales the barcode (default 1.0).
 	zoom float32
 	// hideIfNoData hides the object when text evaluates to empty.
@@ -733,9 +743,6 @@ func (b *BarcodeObject) Serialize(w report.Writer) error {
 	if err := b.ReportComponentBase.Serialize(w); err != nil {
 		return err
 	}
-	if b.Barcode != nil {
-		w.WriteStr("Barcode.Type", string(b.Barcode.Type()))
-	}
 	if b.angle != 0 {
 		w.WriteInt("Angle", b.angle)
 	}
@@ -748,7 +755,8 @@ func (b *BarcodeObject) Serialize(w report.Writer) error {
 	if b.expression != "" {
 		w.WriteStr("Expression", b.expression)
 	}
-	if b.text != "" {
+	// The C# default is the sample text of Code39, whatever the type is.
+	if b.text != NewCode39Barcode().DefaultValue() {
 		w.WriteStr("Text", b.text)
 	}
 	if !b.showText {
@@ -763,18 +771,16 @@ func (b *BarcodeObject) Serialize(w report.Writer) error {
 	if b.noDataText != "" {
 		w.WriteStr("NoDataText", b.noDataText)
 	}
-	if !b.allowExpressions {
-		w.WriteBool("AllowExpressions", false)
+	if b.allowExpressions {
+		w.WriteBool("AllowExpressions", true)
 	}
 	if b.brackets != "[,]" {
 		w.WriteStr("Brackets", b.brackets)
 	}
 	// Padding: C# BarcodeObject.cs:533.
-	if b.padding.Left != 0 || b.padding.Top != 0 || b.padding.Right != 0 || b.padding.Bottom != 0 {
-		w.WriteFloat("Padding.Left", b.padding.Left)
-		w.WriteFloat("Padding.Top", b.padding.Top)
-		w.WriteFloat("Padding.Right", b.padding.Right)
-		w.WriteFloat("Padding.Bottom", b.padding.Bottom)
+	if b.padding != (Padding{}) {
+		w.WriteStr("Padding", fmt.Sprintf("%g, %g, %g, %g",
+			b.padding.Left, b.padding.Top, b.padding.Right, b.padding.Bottom))
 	}
 	// HorzAlign: default Left (BarcodeObject.cs:119).
 	if b.horzAlign != BarcodeHorzAlignLeft {
@@ -788,28 +794,92 @@ func (b *BarcodeObject) Serialize(w report.Writer) error {
 	if b.asBitmap {
 		w.WriteBool("AsBitmap", true)
 	}
-	// Barcode-type-specific properties.
 	if b.Barcode != nil {
-		switch bc := b.Barcode.(type) {
-		case *IntelligentMailBarcode:
-			if bc.QuietZone {
-				w.WriteBool("Barcode.QuietZone", true)
-			}
-		case *ITF14Barcode:
-			// DrawVerticalBearerBars: default true; only write when false.
-			// C# BarcodeITF14.Serialize (Barcode2of5.cs:405-412).
-			if !bc.DrawVerticalBearerBars {
-				w.WriteBool("Barcode.DrawVerticalBearerBars", false)
-			}
-		case *MaxiCodeBarcode:
-			// Mode: MaxiCode encoding mode 2-6; default 4.
-			// C# BarcodeMaxiCode.Serialize (BarcodeMaxiCode.cs:127).
-			if bc.Mode != 4 {
-				w.WriteInt("Barcode.Mode", bc.Mode)
-			}
-		}
+		b.serializeBarcode(w)
 	}
 	return nil
+}
+
+// serializeBarcode writes the settings of the barcode type. C# compares them
+// with those of a new BarcodeObject, which is a Code39: for all other types it
+// writes the name and every setting (BarcodeBase.Serialize and its overrides).
+func (b *BarcodeObject) serializeBarcode(w report.Writer) {
+	if t := b.Barcode.Type(); t != BarcodeTypeCode39 {
+		if name := b.displayName(t); name != "" {
+			w.WriteStr("Barcode", name)
+		} else {
+			w.WriteStr("Barcode.Type", string(t)) // a type that C# does not have
+		}
+	}
+	if c, ok := b.Barcode.(interface{ BarcodeColor() color.RGBA }); ok && c.BarcodeColor() != style.ColorBlack {
+		w.WriteStr("Barcode.Color", utils.FormatColor(c.BarcodeColor()))
+	}
+	if c, ok := b.Barcode.(interface{ WBROverride() float32 }); ok && c.WBROverride() != 0 {
+		w.WriteFloat("Barcode.WideBarRatio", c.WBROverride())
+	}
+	if c, ok := b.Barcode.(interface{ GetCalcCheckSum() bool }); ok && !c.GetCalcCheckSum() {
+		w.WriteBool("Barcode.CalcCheckSum", false)
+	}
+	if !b.trim {
+		w.WriteBool("Barcode.Trim", false)
+	}
+	switch bc := b.Barcode.(type) {
+	case *Code128Barcode:
+		w.WriteBool("Barcode.AutoEncode", bc.AutoEncode)
+	case *QRBarcode:
+		w.WriteStr("Barcode.ErrorCorrection", bc.ErrorCorrection)
+		w.WriteStr("Barcode.Encoding", bc.Encoding)
+		w.WriteBool("Barcode.QuietZone", bc.QuietZone)
+		w.WriteBool("Barcode.ShowMarker", bc.ShowMarker)
+		w.WriteStr("Barcode.Shape", bc.Shape)
+		w.WriteBool("Barcode.UseThinModules", bc.UseThinModules)
+		w.WriteInt("Barcode.Angle", bc.Angle)
+	case *AztecBarcode:
+		w.WriteInt("Barcode.ErrorCorrection", bc.MinECCPercent)
+	case *PDF417Barcode:
+		w.WriteFloat("Barcode.AspectRatio", bc.AspectRatio)
+		w.WriteInt("Barcode.Columns", bc.Columns)
+		w.WriteInt("Barcode.Rows", bc.Rows)
+		w.WriteInt("Barcode.CodePage", bc.CodePage)
+		w.WriteStr("Barcode.CompactionMode", bc.CompactionMode)
+		w.WriteStr("Barcode.ErrorCorrection", bc.ErrorCorrection)
+		w.WriteStr("Barcode.PixelSize", fmt.Sprintf("%d, %d", bc.PixelSizeWidth, bc.PixelSizeHeight))
+	case *DataMatrixBarcode:
+		w.WriteStr("Barcode.SymbolSize", bc.SymbolSize)
+		w.WriteStr("Barcode.Encoding", bc.Encoding)
+		w.WriteInt("Barcode.CodePage", bc.CodePage)
+		w.WriteInt("Barcode.PixelSize", bc.PixelSize)
+		w.WriteBool("Barcode.AutoEncode", bc.AutoEncode)
+	case *MaxiCodeBarcode:
+		w.WriteInt("Barcode.Mode", bc.Mode)
+	case *ITF14Barcode:
+		w.WriteBool("Barcode.DrawVerticalBearerBars", bc.DrawVerticalBearerBars)
+	case *DeutscheIdentcodeBarcode: // the attribute name is a C# quirk
+		w.WriteBool("Barcode.DrawVerticalBearerBars", bc.PrintCheckSum)
+	case *DeutscheLeitcodeBarcode:
+		w.WriteBool("Barcode.DrawVerticalBearerBars", bc.PrintCheckSum)
+	case *CodabarBarcode:
+		w.WriteStr("Barcode.StartChar", string(rune(bc.StartChar)))
+		w.WriteStr("Barcode.StopChar", string(rune(bc.StopChar)))
+	case *PharmacodeBarcode:
+		w.WriteBool("Barcode.QuietZone", bc.QuietZone)
+	case *IntelligentMailBarcode:
+		w.WriteBool("Barcode.QuietZone", bc.QuietZone)
+	}
+}
+
+// displayName returns the C# name of type t, or "". The loaded name wins,
+// because some types stand for two C# types, e.g. UPC-E0 and UPC-E1.
+func (b *BarcodeObject) displayName(t BarcodeType) string {
+	if barcodeDisplayNames[b.loadedName] == t {
+		return b.loadedName
+	}
+	for _, name := range slices.Sorted(maps.Keys(barcodeDisplayNames)) {
+		if barcodeDisplayNames[name] == t {
+			return name
+		}
+	}
+	return ""
 }
 
 // Deserialize reads BarcodeObject properties.
@@ -825,6 +895,7 @@ func (b *BarcodeObject) Deserialize(r report.Reader) error {
 		b.text = b.Barcode.DefaultValue() // reset text default to new type's default
 	} else if name := r.ReadStr("Barcode", ""); name != "" {
 		b.Barcode = NewBarcodeByName(name)
+		b.loadedName = name
 		b.text = b.Barcode.DefaultValue() // reset text default to new type's default
 	}
 	// Read barcode-specific properties (prefixed with "Barcode.").
@@ -869,11 +940,13 @@ func (b *BarcodeObject) Deserialize(r report.Reader) error {
 			if ec := r.ReadStr("Barcode.ErrorCorrection", ""); ec != "" {
 				bc.ErrorCorrection = ec
 			}
-			// PixelSize is serialised as "Width, Height" by C# WriteValue(Size).
-			// We read Width and Height separately using common FRX patterns.
-			// C# default: Size{2,8} (BarcodePDF417.cs:1551).
+			// C# writes PixelSize as "Width, Height"; the default is 2, 8
+			// (BarcodePDF417.cs:1551).
 			bc.PixelSizeWidth = r.ReadInt("Barcode.PixelSize.Width", 2)
 			bc.PixelSizeHeight = r.ReadInt("Barcode.PixelSize.Height", 8)
+			if s := r.ReadStr("Barcode.PixelSize", ""); s != "" {
+				_, _ = fmt.Sscanf(s, "%d, %d", &bc.PixelSizeWidth, &bc.PixelSizeHeight)
+			}
 		case *DataMatrixBarcode:
 			// C# BarcodeDatamatrix properties (BarcodeDatamatrix.cs:1060-1073).
 			if ss := r.ReadStr("Barcode.SymbolSize", ""); ss != "" {
@@ -929,10 +1002,9 @@ func (b *BarcodeObject) Deserialize(r report.Reader) error {
 		}
 		// CalcCheckSum: C# LinearBarcodeBase default is true (LinearBarcodeBase.cs:637).
 		// FRX writes the attribute only when it differs from the default.
-		calcCS := r.ReadBool("Barcode.CalcCheckSum", true)
 		type calcCheckSumSetter interface{ SetCalcCheckSum(bool) }
 		if setter, ok := b.Barcode.(calcCheckSumSetter); ok {
-			setter.SetCalcCheckSum(calcCS)
+			setter.SetCalcCheckSum(r.ReadBool("Barcode.CalcCheckSum", true))
 		}
 		// AutoEncode: C# Barcode128.AutoEncode default is true (Barcode128.cs:591).
 		type autoEncodeSetter interface{ SetAutoEncode(bool) }
@@ -960,7 +1032,7 @@ func (b *BarcodeObject) Deserialize(r report.Reader) error {
 	b.zoom = r.ReadFloat("Zoom", 1.0)
 	b.hideIfNoData = r.ReadBool("HideIfNoData", true) // C# BarcodeObject default true
 	b.noDataText = r.ReadStr("NoDataText", "")
-	b.allowExpressions = r.ReadBool("AllowExpressions", true)
+	b.allowExpressions = r.ReadBool("AllowExpressions", false) // BarcodeObject.cs:232
 	b.brackets = r.ReadStr("Brackets", "[,]")
 	// Trim: C# LinearBarcodeBase default is true (LinearBarcodeBase.cs:638).
 	b.trim = r.ReadBool("Barcode.Trim", true)
@@ -969,6 +1041,10 @@ func (b *BarcodeObject) Deserialize(r report.Reader) error {
 	b.padding.Top = r.ReadFloat("Padding.Top", 0)
 	b.padding.Right = r.ReadFloat("Padding.Right", 0)
 	b.padding.Bottom = r.ReadFloat("Padding.Bottom", 0)
+	if s := r.ReadStr("Padding", ""); s != "" {
+		p := &b.padding
+		_, _ = fmt.Sscanf(strings.ReplaceAll(s, ",", " "), "%g %g %g %g", &p.Left, &p.Top, &p.Right, &p.Bottom)
+	}
 	// HorzAlign: default Left (BarcodeObject.cs:119).
 	b.horzAlign = parseBarcodeHorzAlign(r.ReadStr("HorzAlign", "Left"))
 	// ShowMarker: default true (BarcodeObject.cs:695).
@@ -1207,6 +1283,9 @@ func NewCode2of5Barcode() *Code2of5Barcode {
 
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (c *Code2of5Barcode) SetCalcCheckSum(v bool) { c.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (c *Code2of5Barcode) GetCalcCheckSum() bool { return c.CalcChecksum }
 
 // Encode validates and stores the text for later rendering.
 func (c *Code2of5Barcode) Encode(text string) error {
@@ -1449,7 +1528,7 @@ var barcodeDisplayNames = map[string]BarcodeType{
 	"Code128 B":                           BarcodeTypeCode128B,
 	"Code128 C":                           BarcodeTypeCode128C,
 	"Code39":                              BarcodeTypeCode39,
-	"Code39 Extended":                     BarcodeTypeCode39,
+	"Code39 Extended":                     BarcodeTypeCode39Extended,
 	"Code93":                              BarcodeTypeCode93,
 	"Code93 Extended":                     BarcodeTypeCode93Extended,
 	"EAN8":                                BarcodeTypeEAN8,

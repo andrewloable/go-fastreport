@@ -5,7 +5,6 @@ import (
 
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/style"
-	"github.com/andrewloable/go-fastreport/utils"
 )
 
 // zeroRGBA is the zero value for color.RGBA (fully transparent black).
@@ -22,6 +21,9 @@ func (s *stylesSerializer) TypeName() string { return "Styles" }
 
 // Serialize writes each StyleEntry as a <Style> child element.
 func (s *stylesSerializer) Serialize(w report.Writer) error {
+	if s.ss.Name != "" {
+		w.WriteStr("Name", s.ss.Name)
+	}
 	for _, e := range s.ss.All() {
 		if err := w.WriteObject(&styleEntrySerializer{e}); err != nil {
 			return err
@@ -79,58 +81,19 @@ func (s *styleEntrySerializer) Serialize(w report.Writer) error {
 	} else if e.TextColor != (zeroRGBA) {
 		textFillToWrite = &style.SolidFill{Color: e.TextColor}
 	}
-	report.SerializeFill(w, "TextFill", textFillToWrite)
-	// Font.
-	if e.FontChanged && e.Font.Name != "" {
+	report.SerializeFillDefault(w, "TextFill", textFillToWrite, style.ColorBlack)
+	// C# always writes the font. A style built in code may have none.
+	if e.Font.Name != "" {
 		w.WriteStr("Font", style.FontToStr(e.Font))
 	}
-	// Border color (shared for all lines).
-	var zeroColor [4]byte
-	if [4]byte{e.BorderColor.R, e.BorderColor.G, e.BorderColor.B, e.BorderColor.A} != zeroColor {
-		w.WriteStr("Border.Color", utils.FormatColor(e.BorderColor))
+	border := e.Border
+	if border.Lines[0] == nil && e.BorderColor != zeroRGBA {
+		border = *style.NewBorder()
+		border.SetColor(e.BorderColor)
 	}
-	// Border visible lines.
-	if e.Border.VisibleLines != style.BorderLinesNone {
-		w.WriteStr("Border.Lines", formatBorderLinesLocal(e.Border.VisibleLines))
-	}
-	// Border shadow.
-	if e.Border.Shadow {
-		w.WriteBool("Border.Shadow", true)
-	}
+	report.SerializeBorderFrom(w, &border)
 	return nil
 }
 
 // Deserialize is a no-op.
 func (s *styleEntrySerializer) Deserialize(_ report.Reader) error { return nil }
-
-// formatBorderLinesLocal is a local copy of the border-lines formatter
-// (avoids importing the report package from reportpkg, which would cycle).
-func formatBorderLinesLocal(bl style.BorderLines) string {
-	if bl == style.BorderLinesNone {
-		return "None"
-	}
-	if bl == style.BorderLinesAll {
-		return "All"
-	}
-	parts := make([]string, 0, 4)
-	if bl&style.BorderLinesLeft != 0 {
-		parts = append(parts, "Left")
-	}
-	if bl&style.BorderLinesRight != 0 {
-		parts = append(parts, "Right")
-	}
-	if bl&style.BorderLinesTop != 0 {
-		parts = append(parts, "Top")
-	}
-	if bl&style.BorderLinesBottom != 0 {
-		parts = append(parts, "Bottom")
-	}
-	result := ""
-	for i, p := range parts {
-		if i > 0 {
-			result += ", "
-		}
-		result += p
-	}
-	return result
-}

@@ -72,8 +72,8 @@ func TestDataBand_VirtualRowCount_DefaultZero(t *testing.T) {
 	d := band.NewDataBand()
 	// The field default is 0 (zero value); the FRX default of 1 is only applied
 	// during deserialization via ReadInt("RowCount", 1).
-	if d.VirtualRowCount() != 0 {
-		t.Errorf("VirtualRowCount default = %d, want 0", d.VirtualRowCount())
+	if d.VirtualRowCount() != 1 { // DataBand.cs:624
+		t.Errorf("VirtualRowCount default = %d, want 1", d.VirtualRowCount())
 	}
 }
 

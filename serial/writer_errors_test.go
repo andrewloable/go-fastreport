@@ -4,7 +4,6 @@ package serial
 // in writer.go. Uses package serial (not serial_test) to access unexported types.
 
 import (
-	"encoding/xml"
 	"errors"
 	"strings"
 	"testing"
@@ -36,100 +35,102 @@ func TestEndObject_EmptyStack_ReturnsError(t *testing.T) {
 	}
 }
 
-// ── flushPending: EncodeToken error with large attribute ─────────────────────
+// ── EndObject: write errors ───────────────────────────────────────────────────
 //
-// xml.Encoder buffers internally (bufio, default 4096 B). Writing a StartElement
-// with an attribute value larger than the buffer forces an immediate flush of the
-// bufio.Writer to the underlying io.Writer.  If that writer fails, EncodeToken
-// returns the error, which flushPending propagates.
+// The document is written when its root element is closed. A value larger than
+// the buffer of xml.Encoder reaches the failing io.Writer at once.
 
-func TestFlushPending_EncodeTokenError(t *testing.T) {
-	fw := &alwaysFailWriter{err: errors.New("forced write failure")}
-	w := NewWriter(fw)
-
-	// Manually push an un-flushed element with a large attribute so that
-	// EncodeToken must write >4096 bytes and flush to the failing writer.
-	w.stack = append(w.stack, elementState{
-		name: "Elem",
-		attrs: []xml.Attr{{
-			Name:  xml.Name{Local: "Data"},
-			Value: strings.Repeat("X", 8000),
-		}},
-	})
-
-	err := w.flushPending()
-	if err == nil {
-		t.Fatal("flushPending: expected error from EncodeToken with failing writer, got nil")
+func TestEndObject_WriteError(t *testing.T) {
+	big := strings.Repeat("X", 8000)
+	for name, build := range map[string]func(w *Writer) error{
+		"attribute of the root":  func(w *Writer) error { w.WriteStr("Data", big); return nil },
+		"text of a child":        func(w *Writer) error { return w.WriteElementText("Child", big) },
+		"object with attributes": func(w *Writer) error { return w.WriteObject(&bigSerializable{big}) },
+		"named object":           func(w *Writer) error { return w.WriteObjectNamed("Child", &bigSerializable{big}) },
+	} {
+		w := NewWriter(&alwaysFailWriter{err: errors.New("forced write failure")})
+		if err := w.BeginObject("Root"); err != nil {
+			t.Fatal(err)
+		}
+		if err := build(w); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := w.EndObject(); err == nil {
+			t.Errorf("%s: expected the write error, got nil", name)
+		}
 	}
 }
 
-// ── BeginObject: flushPending error propagation ───────────────────────────────
+type bigSerializable struct{ data string }
 
-func TestBeginObject_FlushPendingError(t *testing.T) {
-	fw := &alwaysFailWriter{err: errors.New("forced write failure")}
-	w := NewWriter(fw)
+func (s *bigSerializable) TypeName() string                  { return "Big" }
+func (s *bigSerializable) Serialize(w report.Writer) error   { w.WriteStr("Data", s.data); return nil }
+func (s *bigSerializable) Deserialize(r report.Reader) error { return nil }
 
-	// Push a large pending element; the next BeginObject will call flushPending
-	// which must flush the >4096-byte start tag to the failing writer.
-	w.stack = append(w.stack, elementState{
-		name: "Parent",
-		attrs: []xml.Attr{{
-			Name:  xml.Name{Local: "A"},
-			Value: strings.Repeat("Y", 8000),
-		}},
-	})
+// ── attributes after children, repeated attributes ────────────────────────────
 
-	err := w.BeginObject("Child")
-	if err == nil {
-		t.Fatal("BeginObject: expected error from flushPending, got nil")
+func TestWriter_AttributesAfterChildrenAndRepeated(t *testing.T) {
+	var buf strings.Builder
+	w := NewWriter(&buf)
+	_ = w.BeginObject("Parent")
+	w.WriteStr("A", "1")
+	_ = w.BeginObject("Child")
+	_ = w.EndObject()
+	w.WriteStr("B", "2")
+	w.WriteStr("A", "3")
+	if err := w.EndObject(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `<Parent A="3" B="2">`) {
+		t.Errorf("got %s", buf.String())
 	}
 }
 
-// ── WriteObject: BeginObject error propagation ────────────────────────────────
+// ── parts that the library does not implement ─────────────────────────────────
 
-// simpleSerializable is a minimal Serializable for use in error-path tests.
-type simpleSerializable struct{}
+func TestKeepUnsupported_RoundTrip(t *testing.T) {
+	r := NewReader(strings.NewReader(`<Obj Name="n" Known="old" Other="x"><Odd A="1">text</Odd></Obj>`))
+	r.ReadObjectHeader()
+	obj := &knownObject{BaseObject: *report.NewBaseObject()}
+	if err := obj.Deserialize(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.NextChild(); !ok {
+		t.Fatal("no child")
+	}
+	odd := r.ReadElement()
+	_ = r.FinishChild()
+	r.KeepUnsupported(obj, odd)
+	obj.known = "new"
 
-func (s *simpleSerializable) TypeName() string                  { return "Simple" }
-func (s *simpleSerializable) Serialize(w report.Writer) error   { return nil }
-func (s *simpleSerializable) Deserialize(r report.Reader) error { return nil }
-
-func TestWriteObject_BeginObjectError(t *testing.T) {
-	fw := &alwaysFailWriter{err: errors.New("forced write failure")}
-	w := NewWriter(fw)
-
-	// Push a large pending element so that WriteObject's BeginObject call
-	// triggers a flushPending failure.
-	w.stack = append(w.stack, elementState{
-		name: "Parent",
-		attrs: []xml.Attr{{
-			Name:  xml.Name{Local: "A"},
-			Value: strings.Repeat("Z", 8000),
-		}},
-	})
-
-	err := w.WriteObject(&simpleSerializable{})
-	if err == nil {
-		t.Fatal("WriteObject: expected error from BeginObject, got nil")
+	var buf strings.Builder
+	w := NewWriter(&buf)
+	if err := w.WriteObjectNamed("Obj", obj); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Flush()
+	for _, want := range []string{`<Obj Name="n" Known="new" Other="x">`, `<Odd A="1">text</Odd>`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %s in %s", want, buf.String())
+		}
 	}
 }
 
-// ── WriteObjectNamed: BeginObject error propagation ──────────────────────────
+type knownObject struct {
+	report.BaseObject
+	known string
+}
 
-func TestWriteObjectNamed_BeginObjectError(t *testing.T) {
-	fw := &alwaysFailWriter{err: errors.New("forced write failure")}
-	w := NewWriter(fw)
+func (o *knownObject) Serialize(w report.Writer) error {
+	err := o.BaseObject.Serialize(w)
+	w.WriteStr("Known", o.known)
+	return err
+}
 
-	w.stack = append(w.stack, elementState{
-		name: "Parent",
-		attrs: []xml.Attr{{
-			Name:  xml.Name{Local: "A"},
-			Value: strings.Repeat("W", 8000),
-		}},
-	})
-
-	err := w.WriteObjectNamed("Child", &simpleSerializable{})
-	if err == nil {
-		t.Fatal("WriteObjectNamed: expected error from BeginObject, got nil")
-	}
+func (o *knownObject) Deserialize(r report.Reader) error {
+	o.known = r.ReadStr("Known", "")
+	return o.BaseObject.Deserialize(r)
 }

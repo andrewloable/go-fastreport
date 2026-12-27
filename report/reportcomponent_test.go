@@ -34,8 +34,8 @@ func TestNewReportComponentBase_Defaults(t *testing.T) {
 	if rc.GrowToBottom() {
 		t.Error("GrowToBottom should default to false")
 	}
-	if rc.ShiftMode() != ShiftNever {
-		t.Errorf("ShiftMode default = %d, want ShiftNever", rc.ShiftMode())
+	if rc.ShiftMode() != ShiftAlways {
+		t.Errorf("ShiftMode default = %d, want ShiftAlways", rc.ShiftMode())
 	}
 	if rc.PageBreak() {
 		t.Error("PageBreak should default to false")

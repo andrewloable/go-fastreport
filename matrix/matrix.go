@@ -67,6 +67,14 @@ const (
 	EvenStylePriorityColumns = MatrixEvenStylePriorityColumns
 )
 
+// Names of the enumerations above in FRX files.
+var (
+	functionNames          = report.EnumNames("None", "Sum", "Min", "Max", "Avg", "Count", "CountDistinct", "Custom")
+	percentNames           = report.EnumNames("None", "ColumnTotal", "RowTotal", "GrandTotal")
+	sortNames              = report.EnumNames("None", "Ascending", "Descending")
+	evenStylePriorityNames = report.EnumNames("Rows", "Columns")
+)
+
 // ── Descriptors ───────────────────────────────────────────────────────────────
 
 // Descriptor is the base for column/row/cell descriptors.
@@ -490,7 +498,7 @@ func (hw *headerDescriptorWriter) Serialize(w report.Writer) error {
 	}
 	// Sort default is Ascending (1); only write when != Ascending.
 	if hw.h.Sort != SortOrderAscending {
-		w.WriteInt("Sort", int(hw.h.Sort))
+		w.WriteStr("Sort", report.FormatEnum(int(hw.h.Sort), sortNames))
 	}
 	// Totals default is true; write when false.
 	if !hw.h.Totals {
@@ -535,10 +543,10 @@ func (cw *cellDescriptorWriter) Serialize(w report.Writer) error {
 	}
 	// Function default is Sum (1); write when != Sum.
 	if cw.c.Function != AggregateFunctionSum {
-		w.WriteInt("Function", int(cw.c.Function))
+		w.WriteStr("Function", report.FormatEnum(int(cw.c.Function), functionNames))
 	}
 	if cw.c.Percent != MatrixPercentNone {
-		w.WriteInt("Percent", int(cw.c.Percent))
+		w.WriteStr("Percent", report.FormatEnum(int(cw.c.Percent), percentNames))
 	}
 	return nil
 }
@@ -550,6 +558,16 @@ func (cw *cellDescriptorWriter) Deserialize(_ report.Reader) error { return nil 
 // Serialize writes MatrixObject properties that differ from defaults,
 // including MatrixRows, MatrixColumns, and MatrixCells child blocks.
 func (m *MatrixObject) Serialize(w report.Writer) error {
+	// C# writes the descriptors before all else, also when there are none.
+	if err := w.WriteObjectNamed("MatrixColumns", &headerHolder{m.Data.Columns}); err != nil {
+		return err
+	}
+	if err := w.WriteObjectNamed("MatrixRows", &headerHolder{m.Data.Rows}); err != nil {
+		return err
+	}
+	if err := w.WriteObjectNamed("MatrixCells", &cellHolder{m.Data.Cells}); err != nil {
+		return err
+	}
 	if err := m.TableBase.Serialize(w); err != nil {
 		return err
 	}
@@ -570,7 +588,7 @@ func (m *MatrixObject) Serialize(w report.Writer) error {
 		w.WriteBool("KeepCellsSideBySide", true)
 	}
 	if m.EvenStylePriority != MatrixEvenStylePriorityRows {
-		w.WriteInt("MatrixEvenStylePriority", int(m.EvenStylePriority))
+		w.WriteStr("MatrixEvenStylePriority", report.FormatEnum(int(m.EvenStylePriority), evenStylePriorityNames))
 	}
 	if m.Style != "" {
 		w.WriteStr("Style", m.Style)
@@ -594,22 +612,6 @@ func (m *MatrixObject) Serialize(w report.Writer) error {
 	if m.AfterTotalsEvent != "" {
 		w.WriteStr("AfterTotalsEvent", m.AfterTotalsEvent)
 	}
-	// Write descriptor child blocks.
-	if len(m.Data.Rows) > 0 {
-		if err := w.WriteObjectNamed("MatrixRows", &headerHolder{m.Data.Rows}); err != nil {
-			return err
-		}
-	}
-	if len(m.Data.Columns) > 0 {
-		if err := w.WriteObjectNamed("MatrixColumns", &headerHolder{m.Data.Columns}); err != nil {
-			return err
-		}
-	}
-	if len(m.Data.Cells) > 0 {
-		if err := w.WriteObjectNamed("MatrixCells", &cellHolder{m.Data.Cells}); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -623,7 +625,7 @@ func (m *MatrixObject) Deserialize(r report.Reader) error {
 	m.AutoSize = r.ReadBool("AutoSize", true)
 	m.CellsSideBySide = r.ReadBool("CellsSideBySide", false)
 	m.KeepCellsSideBySide = r.ReadBool("KeepCellsSideBySide", false)
-	m.EvenStylePriority = MatrixEvenStylePriority(r.ReadInt("MatrixEvenStylePriority", 0))
+	m.EvenStylePriority = MatrixEvenStylePriority(report.ReadEnum(r, "MatrixEvenStylePriority", 0, evenStylePriorityNames))
 	m.Style = r.ReadStr("Style", "")
 	m.ShowTitle = r.ReadBool("ShowTitle", false)
 	m.SplitRows = r.ReadBool("SplitRows", false)
@@ -641,7 +643,7 @@ func (m *MatrixObject) DeserializeChild(childType string, r report.Reader) bool 
 	readHeader := func() *HeaderDescriptor {
 		return &HeaderDescriptor{
 			Descriptor:     Descriptor{Expression: r.ReadStr("Expression", "")},
-			Sort:           SortOrder(r.ReadInt("Sort", int(SortOrderAscending))),
+			Sort:           SortOrder(report.ReadEnum(r, "Sort", int(SortOrderAscending), sortNames)),
 			Totals:         r.ReadBool("Totals", true),
 			TotalsFirst:    r.ReadBool("TotalsFirst", false),
 			PageBreak:      r.ReadBool("PageBreak", false),
@@ -682,8 +684,8 @@ func (m *MatrixObject) DeserializeChild(childType string, r report.Reader) bool 
 			if ct == "Cell" {
 				cd := &CellDescriptor{
 					Descriptor: Descriptor{Expression: r.ReadStr("Expression", "")},
-					Function:   AggregateFunction(r.ReadInt("Function", int(AggregateFunctionSum))),
-					Percent:    MatrixPercent(r.ReadInt("Percent", 0)),
+					Function:   AggregateFunction(report.ReadEnum(r, "Function", int(AggregateFunctionSum), functionNames)),
+					Percent:    MatrixPercent(report.ReadEnum(r, "Percent", 0, percentNames)),
 				}
 				m.Data.Cells = append(m.Data.Cells, cd)
 			}

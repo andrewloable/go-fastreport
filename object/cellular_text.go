@@ -21,8 +21,6 @@ type CellularTextObject struct {
 	horzSpacing float32
 	// vertSpacing is the vertical gap between cells in pixels.
 	vertSpacing float32
-	// wordWrap controls whether text wraps to a new line when it reaches the end.
-	wordWrap bool
 }
 
 // NewCellularTextObject creates a CellularTextObject with defaults.
@@ -35,7 +33,6 @@ type CellularTextObject struct {
 func NewCellularTextObject() *CellularTextObject {
 	c := &CellularTextObject{
 		TextObject: *NewTextObject(),
-		wordWrap:   true,
 	}
 	// Match C# CellularTextObject() constructor: CanBreak = false.
 	c.SetCanBreak(false)
@@ -43,6 +40,7 @@ func NewCellularTextObject() *CellularTextObject {
 	border := c.Border()
 	border.VisibleLines = style.BorderLinesAll
 	c.SetBorder(border)
+	c.SetTypeDefaults()
 	return c
 }
 
@@ -76,12 +74,6 @@ func (c *CellularTextObject) VertSpacing() float32 { return c.vertSpacing }
 // SetVertSpacing sets the vertical cell gap.
 func (c *CellularTextObject) SetVertSpacing(v float32) { c.vertSpacing = v }
 
-// WordWrap returns whether text wraps within the object bounds.
-func (c *CellularTextObject) WordWrap() bool { return c.wordWrap }
-
-// SetWordWrap sets the word-wrap flag.
-func (c *CellularTextObject) SetWordWrap(v bool) { c.wordWrap = v }
-
 // Serialize writes CellularTextObject properties that differ from defaults.
 func (c *CellularTextObject) Serialize(w report.Writer) error {
 	if err := c.TextObject.Serialize(w); err != nil {
@@ -99,9 +91,6 @@ func (c *CellularTextObject) Serialize(w report.Writer) error {
 	if c.vertSpacing != 0 {
 		w.WriteFloat("VertSpacing", c.vertSpacing)
 	}
-	if !c.wordWrap {
-		w.WriteBool("WordWrap", false)
-	}
 	return nil
 }
 
@@ -114,6 +103,5 @@ func (c *CellularTextObject) Deserialize(r report.Reader) error {
 	c.cellHeight = r.ReadFloat("CellHeight", 0)
 	c.horzSpacing = r.ReadFloat("HorzSpacing", 0)
 	c.vertSpacing = r.ReadFloat("VertSpacing", 0)
-	c.wordWrap = r.ReadBool("WordWrap", true)
 	return nil
 }

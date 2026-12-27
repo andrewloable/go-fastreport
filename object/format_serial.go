@@ -8,126 +8,111 @@ import (
 // serializeTextFormat writes Format and Format.* attributes for the given
 // format value. If f is nil or a GeneralFormat, nothing is written.
 func serializeTextFormat(w report.Writer, f format.Format) {
-	if f == nil {
-		return
+	if name := formatName(f); name != "" && name != "General" {
+		w.WriteStr("Format", name)
+		serializeFormatProps(w, f, "Format.")
 	}
-	const pfx = "Format."
-	switch v := f.(type) {
+}
+
+// formatName returns the C# name of the format, or "" for a format that has no
+// C# counterpart.
+func formatName(f format.Format) string {
+	switch f.(type) {
 	case *format.GeneralFormat:
-		// GeneralFormat is the default — write nothing.
-
+		return "General"
 	case *format.NumberFormat:
-		w.WriteStr("Format", "Number")
-		dflt := format.NewNumberFormat()
-		if v.DecimalDigits != dflt.DecimalDigits {
-			w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
-		}
-		if !v.UseLocaleSettings {
-			if v.DecimalSeparator != dflt.DecimalSeparator {
-				w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
-			}
-			if v.GroupSeparator != dflt.GroupSeparator {
-				w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
-			}
-			if v.NegativePattern != dflt.NegativePattern {
-				w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
-			}
-		}
-		if !v.UseLocaleSettings {
-			// C# FRX attribute name is "UseLocale" (not "UseLocaleSettings")
-			w.WriteBool(pfx+"UseLocale", false)
-		}
-
+		return "Number"
 	case *format.CurrencyFormat:
-		w.WriteStr("Format", "Currency")
-		dflt := format.NewCurrencyFormat()
-		if v.DecimalDigits != dflt.DecimalDigits {
-			w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
-		}
-		if !v.UseLocaleSettings {
-			if v.DecimalSeparator != dflt.DecimalSeparator {
-				w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
-			}
-			if v.GroupSeparator != dflt.GroupSeparator {
-				w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
-			}
-			if v.CurrencySymbol != dflt.CurrencySymbol {
-				w.WriteStr(pfx+"CurrencySymbol", v.CurrencySymbol)
-			}
-			if v.PositivePattern != dflt.PositivePattern {
-				w.WriteInt(pfx+"PositivePattern", v.PositivePattern)
-			}
-			if v.NegativePattern != dflt.NegativePattern {
-				w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
-			}
-		}
-		if !v.UseLocaleSettings {
-			// C# FRX attribute name is "UseLocale" (not "UseLocaleSettings")
-			w.WriteBool(pfx+"UseLocale", false)
-		}
-
+		return "Currency"
 	case *format.DateFormat:
-		w.WriteStr("Format", "Date")
-		dflt := format.NewDateFormat()
-		if v.Format != dflt.Format {
-			w.WriteStr(pfx+"Format", v.Format)
-		}
-		// C# DateFormat inherits CustomFormat.Serialize which only writes "Format" — no UseLocale.
-
+		return "Date"
 	case *format.TimeFormat:
-		w.WriteStr("Format", "Time")
-		dflt := format.NewTimeFormat()
-		if v.Format != dflt.Format {
-			w.WriteStr(pfx+"Format", v.Format)
-		}
-		// C# TimeFormat inherits CustomFormat.Serialize which only writes "Format" — no UseLocale.
-
+		return "Time"
 	case *format.PercentFormat:
-		w.WriteStr("Format", "Percent")
-		dflt := format.NewPercentFormat()
-		if v.DecimalDigits != dflt.DecimalDigits {
-			w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
-		}
-		if !v.UseLocaleSettings {
-			if v.DecimalSeparator != dflt.DecimalSeparator {
-				w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
-			}
-			if v.GroupSeparator != dflt.GroupSeparator {
-				w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
-			}
-			if v.PercentSymbol != dflt.PercentSymbol {
-				w.WriteStr(pfx+"PercentSymbol", v.PercentSymbol)
-			}
-			if v.PositivePattern != dflt.PositivePattern {
-				w.WriteInt(pfx+"PositivePattern", v.PositivePattern)
-			}
-			if v.NegativePattern != dflt.NegativePattern {
-				w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
-			}
-		}
-		if !v.UseLocaleSettings {
-			// C# FRX attribute name is "UseLocale" (not "UseLocaleSettings")
-			w.WriteBool(pfx+"UseLocale", false)
-		}
-
+		return "Percent"
 	case *format.BooleanFormat:
-		w.WriteStr("Format", "Boolean")
-		dflt := format.NewBooleanFormat()
-		if v.TrueText != dflt.TrueText {
-			w.WriteStr(pfx+"TrueText", v.TrueText)
-		}
-		if v.FalseText != dflt.FalseText {
-			w.WriteStr(pfx+"FalseText", v.FalseText)
-		}
-
+		return "Boolean"
 	case *format.CustomFormat:
-		w.WriteStr("Format", "Custom")
-		dflt := format.NewCustomFormat()
-		if v.Format != dflt.Format {
+		return "Custom"
+	}
+	return ""
+}
+
+// serializeFormatProps writes all properties of f, as C# does for a format
+// that is not General (e.g. NumberFormat.Serialize). The defaults come from the
+// culture, so they are written too.
+func serializeFormatProps(w report.Writer, f format.Format, pfx string) {
+	switch v := f.(type) {
+	case *format.NumberFormat:
+		w.WriteBool(pfx+"UseLocale", v.UseLocaleSettings)
+		w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
+		if !v.UseLocaleSettings {
+			w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
+			w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
+			w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
+		}
+	case *format.CurrencyFormat:
+		w.WriteBool(pfx+"UseLocale", v.UseLocaleSettings)
+		w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
+		if !v.UseLocaleSettings {
+			w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
+			w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
+			w.WriteStr(pfx+"CurrencySymbol", v.CurrencySymbol)
+			w.WriteInt(pfx+"PositivePattern", v.PositivePattern)
+			w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
+		}
+	case *format.PercentFormat:
+		w.WriteBool(pfx+"UseLocale", v.UseLocaleSettings)
+		w.WriteInt(pfx+"DecimalDigits", v.DecimalDigits)
+		if !v.UseLocaleSettings {
+			w.WriteStr(pfx+"DecimalSeparator", v.DecimalSeparator)
+			w.WriteStr(pfx+"GroupSeparator", v.GroupSeparator)
+			w.WriteStr(pfx+"PercentSymbol", v.PercentSymbol)
+			w.WriteInt(pfx+"PositivePattern", v.PositivePattern)
+			w.WriteInt(pfx+"NegativePattern", v.NegativePattern)
+		}
+	case *format.BooleanFormat:
+		w.WriteStr(pfx+"TrueText", v.TrueText)
+		w.WriteStr(pfx+"FalseText", v.FalseText)
+	// C# DateFormat and TimeFormat inherit CustomFormat.Serialize, which only
+	// writes "Format".
+	case *format.DateFormat:
+		w.WriteStr(pfx+"Format", v.Format)
+	case *format.TimeFormat:
+		w.WriteStr(pfx+"Format", v.Format)
+	case *format.CustomFormat:
+		// The Go default "%v" is no C# format string.
+		if v.Format != format.NewCustomFormat().Format {
 			w.WriteStr(pfx+"Format", v.Format)
 		}
 	}
 }
+
+// formatCollectionSerializer writes the <Formats> element of a text object
+// with several formats. C# ref: FormatCollection.Serialize.
+type formatCollectionSerializer format.Collection
+
+func (c *formatCollectionSerializer) Serialize(w report.Writer) error {
+	for _, f := range (*format.Collection)(c).All() {
+		if name := formatName(f); name != "" {
+			if err := w.WriteObjectNamed(name+"Format", formatSerializer{f}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *formatCollectionSerializer) Deserialize(report.Reader) error { return nil }
+
+type formatSerializer struct{ f format.Format }
+
+func (s formatSerializer) Serialize(w report.Writer) error {
+	serializeFormatProps(w, s.f, "")
+	return nil
+}
+
+func (s formatSerializer) Deserialize(report.Reader) error { return nil }
 
 // readUseLocale reads the UseLocale/UseLocaleSettings attribute from a format
 // element. C# FastReport FRX files use "UseLocale"; older Go-generated files may

@@ -4,6 +4,10 @@ import (
 	"encoding/xml"
 	"io"
 	"maps"
+	"slices"
+	"strings"
+
+	"github.com/andrewloable/go-fastreport/report"
 )
 
 // Element is an XML element read into memory with everything it contains.
@@ -13,6 +17,28 @@ type Element struct {
 	Children []*Element
 	Text     string
 }
+
+// TypeName returns the element name.
+func (e *Element) TypeName() string { return e.Name }
+
+// Serialize writes e with everything it contains.
+func (e *Element) Serialize(w report.Writer) error {
+	for _, name := range slices.Sorted(maps.Keys(e.Attrs)) {
+		w.WriteStr(name, e.Attrs[name])
+	}
+	if sw, ok := w.(*Writer); ok && strings.TrimSpace(e.Text) != "" {
+		sw.stack[len(sw.stack)-1].text = e.Text
+	}
+	for _, child := range e.Children {
+		if err := w.WriteObject(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Deserialize does nothing: an Element is read with Reader.ReadElement.
+func (e *Element) Deserialize(report.Reader) error { return nil }
 
 // Clone returns a deep copy of e.
 func (e *Element) Clone() *Element {

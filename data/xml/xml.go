@@ -32,6 +32,7 @@ type XMLDataSource struct {
 	sourceString string // raw XML string
 	rootPath     string // slash-separated path to container element
 	rowElement   string // local name of each row element (optional)
+	tableName    string // set for a table of an FRX XmlDataConnection
 }
 
 // New creates an XMLDataSource with the given name.
@@ -68,6 +69,16 @@ func (x *XMLDataSource) SetRowElement(name string) { x.rowElement = name }
 // RowElement returns the configured row element name.
 func (x *XMLDataSource) RowElement() string { return x.rowElement }
 
+// SetTableName selects the rows like the TableName of an FRX data source: all
+// elements with that name, wherever they are in the document. A path with
+// slashes, or the name of an element that only contains the rows, selects the
+// children of that element instead. It takes precedence over SetRootPath and
+// SetRowElement.
+func (x *XMLDataSource) SetTableName(name string) { x.tableName = name }
+
+// TableName returns the name set with SetTableName.
+func (x *XMLDataSource) TableName() string { return x.tableName }
+
 // Init reads and parses the XML, populating the row store.
 func (x *XMLDataSource) Init() error {
 	raw, err := x.readSource()
@@ -75,7 +86,13 @@ func (x *XMLDataSource) Init() error {
 		return fmt.Errorf("XMLDataSource %q: %w", x.Name(), err)
 	}
 
-	rows, cols, err := parseXML(raw, x.rootPath, x.rowElement)
+	var rows []map[string]any
+	var cols []string
+	if x.tableName != "" {
+		rows, cols, err = parseTable(raw, x.tableName)
+	} else {
+		rows, cols, err = parseXML(raw, x.rootPath, x.rowElement)
+	}
 	if err != nil {
 		return fmt.Errorf("XMLDataSource %q: %w", x.Name(), err)
 	}
@@ -323,7 +340,7 @@ func xsdFindTableColumns(dec *xml.Decoder, tableName string) []string {
 			depth++
 			if t.Name.Local == "element" {
 				name := xsdAttr(t, "name")
-				if strings.EqualFold(name, tableName) {
+				if strings.EqualFold(name, tableName) || strings.EqualFold(decodeName(name), tableName) {
 					// Found the table element — extract its column sequence.
 					return xsdExtractSequenceElements(dec)
 				}

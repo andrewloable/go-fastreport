@@ -367,6 +367,8 @@ const (
 	ImageFormatSvg
 )
 
+var imageFormatValues = report.EnumNames("Unknown", "Png", "Jpeg", "Gif", "Bmp", "Tiff", "Svg")
+
 // PictureObject displays a raster or vector image.
 // It is the Go equivalent of FastReport.PictureObject.
 type PictureObject struct {
@@ -435,6 +437,13 @@ func (p *PictureObject) Serialize(w report.Writer) error {
 	if p.transparency != 0 {
 		w.WriteFloat("Transparency", p.transparency)
 	}
+	if p.imageFormat != ImageFormatUnknown {
+		w.WriteStr("ImageFormat", report.FormatEnum(int(p.imageFormat), imageFormatValues))
+	}
+	// C# does not save an image that comes from a file or a data column.
+	if len(p.imageData) > 0 && p.imageLocation == "" && p.dataColumn == "" {
+		w.WriteStr("Image", base64.StdEncoding.EncodeToString(p.imageData))
+	}
 	return nil
 }
 
@@ -452,15 +461,6 @@ func (p *PictureObject) Deserialize(r report.Reader) error {
 		}
 	}
 	// Detect format from the "ImageFormat" attribute when present.
-	switch r.ReadStr("ImageFormat", "") {
-	case "Png":
-		p.imageFormat = ImageFormatPng
-	case "Jpeg":
-		p.imageFormat = ImageFormatJpeg
-	case "Gif":
-		p.imageFormat = ImageFormatGif
-	case "Bmp":
-		p.imageFormat = ImageFormatBmp
-	}
+	p.imageFormat = ImageFormat(report.ReadEnum(r, "ImageFormat", int(ImageFormatUnknown), imageFormatValues))
 	return nil
 }

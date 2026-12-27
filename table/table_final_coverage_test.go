@@ -1053,7 +1053,7 @@ func TestTableBase_Serialize_HappyPath_AllBranches(t *testing.T) {
 			if fc != tc.wantFixedCols {
 				t.Errorf("FixedColumns written=%v, want %v", fc, tc.wantFixedCols)
 			}
-			_, lay := w.ints["Layout"]
+			_, lay := w.strs["Layout"]
 			if lay != tc.wantLayout {
 				t.Errorf("Layout written=%v, want %v", lay, tc.wantLayout)
 			}

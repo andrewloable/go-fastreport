@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/utils"
 )
 
@@ -27,6 +28,9 @@ type Reader struct {
 
 	// attrs holds the attributes of the current element
 	attrs map[string]string
+
+	// read holds the names of the attributes in attrs that were asked for.
+	read map[string]bool
 
 	// depth tracks the nesting level of the element whose attributes are
 	// in attrs.  When NextChild is called we scan forward at depth+1.
@@ -61,6 +65,7 @@ type Reader struct {
 type readerState struct {
 	curName        string
 	attrs          map[string]string
+	read           map[string]bool
 	depth          int
 	childDepth     int
 	done           bool
@@ -132,6 +137,7 @@ func (r *Reader) ReadObjectHeader() (typeName string, ok bool) {
 		case xml.StartElement:
 			r.curName = t.Name.Local
 			r.attrs = attrsToMap(t.Attr)
+			r.read = nil
 			r.depth = int(r.dec.InputOffset()) // not the real depth; use a counter instead
 			// We track depth via a separate counter maintained in the struct.
 			// Reset child tracking.
@@ -145,9 +151,111 @@ func (r *Reader) ReadObjectHeader() (typeName string, ok bool) {
 	}
 }
 
+// attr returns the named attribute and notes that it was asked for.
+func (r *Reader) attr(name string) (string, bool) {
+	v, ok := r.attrs[name]
+	if ok {
+		if r.read == nil {
+			r.read = make(map[string]bool, len(r.attrs))
+		}
+		r.read[name] = true
+	}
+	return v, ok
+}
+
+// KeepUnsupported stores the attributes of the current element that nobody
+// asked for, and child elements that could not be loaded, on obj. Saving obj
+// writes them again, so a report does not lose what this library does not
+// implement. Call it after obj.Deserialize.
+func (r *Reader) KeepUnsupported(obj any, children ...*Element) {
+	h, ok := obj.(interface {
+		unsupportedHolder
+		SetUnsupported(*report.Unsupported)
+	})
+	if !ok {
+		return
+	}
+	u := h.Unsupported()
+	add := func() *report.Unsupported {
+		if u == nil {
+			u = &report.Unsupported{Attrs: make(map[string]string)}
+			h.SetUnsupported(u)
+		}
+		return u
+	}
+	for name, value := range r.attrs {
+		if !r.read[name] {
+			add().Attrs[name] = value
+		}
+	}
+	for _, c := range children {
+		add().Children = append(u.Children, c)
+	}
+}
+
+// KeepChild moves past the current element and keeps its source on parent,
+// which writes it again when the report is saved.
+func (r *Reader) KeepChild(parent any) {
+	el := r.ReadElement()
+	_ = r.FinishChild()
+	r.KeepUnsupported(parent, el)
+}
+
+// KeepUnknownChild does the same as KeepChild for an element whose type is not
+// supported, and adds a warning.
+func (r *Reader) KeepUnknownChild(parent any) {
+	r.AddWarning("unsupported type, skipped")
+	r.KeepChild(parent)
+}
+
+// ReadChildren reads the child elements of obj with everything they contain.
+func (r *Reader) ReadChildren(parent report.Base) {
+	type hasObjects interface {
+		Objects() *report.ObjectCollection
+	}
+	container, isContainer := parent.(hasObjects)
+	// Prefer AddChild (from report.Parent) when available. AddChild is aware of
+	// special children like ChildBand (sets b.child) vs regular objects
+	// (appended to b.objects).  Direct Objects().Add() would bypass this
+	// routing and always append to the objects slice.
+	parentAdder, hasAddChild := parent.(report.Parent)
+
+	for {
+		childType, ok := r.NextChild()
+		if !ok {
+			break
+		}
+		// Give the parent object a chance to handle the child itself (e.g.
+		// TextObject handles its own <Highlight> children this way).
+		if cd, isCD := parent.(report.ChildDeserializer); isCD {
+			if cd.DeserializeChild(childType, r) {
+				_ = r.FinishChild()
+				continue
+			}
+		}
+		child, err := DefaultRegistry.Create(childType)
+		if err != nil || !hasAddChild && !isContainer {
+			r.KeepUnknownChild(parent)
+			continue
+		}
+		if err := child.Deserialize(r); err != nil {
+			r.AddWarning(err.Error())
+		}
+		r.KeepUnsupported(child)
+		r.ReadChildren(child)
+		_ = r.FinishChild()
+
+		if hasAddChild {
+			parentAdder.AddChild(child)
+		} else if isContainer {
+			container.Objects().Add(child)
+		}
+	}
+}
+
 // ReadStr reads the named attribute, returning def if absent.
 func (r *Reader) ReadStr(name, def string) string {
-	v, ok := r.attrs[name]
+	v, ok := r.attr(name)
 	if !ok {
 		return def
 	}
@@ -157,7 +265,7 @@ func (r *Reader) ReadStr(name, def string) string {
 // ReadInt reads the named attribute as an int, returning def if absent or
 // unparseable.
 func (r *Reader) ReadInt(name string, def int) int {
-	v, ok := r.attrs[name]
+	v, ok := r.attr(name)
 	if !ok {
 		return def
 	}
@@ -171,7 +279,7 @@ func (r *Reader) ReadInt(name string, def int) int {
 // ReadBool reads the named attribute as a bool, returning def if absent.
 // Accepts "true" / "1" as true; anything else as false.
 func (r *Reader) ReadBool(name string, def bool) bool {
-	v, ok := r.attrs[name]
+	v, ok := r.attr(name)
 	if !ok {
 		return def
 	}
@@ -181,7 +289,7 @@ func (r *Reader) ReadBool(name string, def bool) bool {
 // ReadFloat reads the named attribute as a float32, returning def if absent or
 // unparseable.
 func (r *Reader) ReadFloat(name string, def float32) float32 {
-	v, ok := r.attrs[name]
+	v, ok := r.attr(name)
 	if !ok {
 		return def
 	}
@@ -195,7 +303,7 @@ func (r *Reader) ReadFloat(name string, def float32) float32 {
 // ReadDouble reads the named attribute as a float64, returning def if absent or
 // unparseable. Mirrors C# FRReader.ReadDouble.
 func (r *Reader) ReadDouble(name string, def float64) float64 {
-	v, ok := r.attrs[name]
+	v, ok := r.attr(name)
 	if !ok {
 		return def
 	}
@@ -209,7 +317,7 @@ func (r *Reader) ReadDouble(name string, def float64) float64 {
 // HasProperty reports whether the named attribute exists in the current element.
 // Mirrors C# FRReader.HasProperty (used to distinguish absent from zero-value).
 func (r *Reader) HasProperty(name string) bool {
-	_, ok := r.attrs[name]
+	_, ok := r.attr(name)
 	return ok
 }
 
@@ -236,6 +344,7 @@ func (r *Reader) NextChild() (typeName string, ok bool) {
 			r.stateStack = append(r.stateStack, readerState{
 				curName:        r.curName,
 				attrs:          r.attrs,
+				read:           r.read,
 				depth:          r.depth,
 				childDepth:     r.childDepth,
 				done:           r.done,
@@ -244,6 +353,7 @@ func (r *Reader) NextChild() (typeName string, ok bool) {
 			})
 			r.curName = t.Name.Local
 			r.attrs = attrsToMap(t.Attr)
+			r.read = nil
 			r.seenFirstChild = false
 			r.done = false
 			r.skipped = false
@@ -279,6 +389,7 @@ func (r *Reader) FinishChild() error {
 	r.stateStack = r.stateStack[:len(r.stateStack)-1]
 	r.curName = top.curName
 	r.attrs = top.attrs
+	r.read = top.read
 	r.depth = top.depth
 	r.childDepth = top.childDepth
 	r.done = top.done

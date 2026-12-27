@@ -393,6 +393,14 @@ type Report struct {
 	// modified, because reports may share them.
 	pageXML map[string]*serial.Element
 
+	// dictXML holds the FRX source of the loaded dictionary items for saving.
+	dictXML []dictElement
+
+	// baseXML is the base report as it would be saved, baseFile its absolute
+	// path. Save writes an inherited report as the differences from it.
+	baseXML  *serial.Element
+	baseFile string
+
 	// loadWarnings is the result of LoadWarnings.
 	loadWarnings []string
 
@@ -606,12 +614,9 @@ func (r *Report) Serialize(w report.Writer) error {
 			return err
 		}
 	}
-	// Write Dictionary child element when the dictionary has any entries.
-	// C# ref: FastReport.Report.Serialize — Dictionary.Serialize(Writer)
-	if hasDictionaryContent(r.dictionary) {
-		if err := w.WriteObject(&dictionarySerializer{r.dictionary}); err != nil {
-			return err
-		}
+	// C# always writes the dictionary, also when it is empty (Report.cs:1918).
+	if err := w.WriteObject(&dictionarySerializer{r.dictionary, r.dictXML}); err != nil {
+		return err
 	}
 	// Write pages as child elements — mirrors FastReport's Base.Serialize()
 	// iterating ChildObjects and calling writer.Write(child) for each.
@@ -850,6 +855,10 @@ func (r *Report) Clear() {
 	r.loadedSources = nil
 	r.loadWarnings = nil
 	r.pageXML = nil
+	r.dictXML = nil
+	r.baseXML = nil
+	r.baseFile = ""
+	r.SetUnsupported(nil)
 	r.styles = style.NewStyleSheet()
 	r.ScriptText = ""
 	r.ScriptLanguage = ""

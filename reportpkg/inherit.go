@@ -1,6 +1,7 @@
 package reportpkg
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,6 +199,164 @@ func zOrderKind(e *serial.Element) int {
 		return 0
 	}
 	return 2
+}
+
+// diffFromBase returns the <inherited> element that turns the report base into
+// full, or nil when there is none. mergeInheritedPage and ApplyBase are the
+// inverse. C# compares with the base while it serializes (Report.GetDiff,
+// Base.Serialize); here both reports are complete FRX trees.
+func diffFromBase(base, full *serial.Element) *serial.Element {
+	diff := &serial.Element{Name: "inherited", Attrs: maps.Clone(full.Attrs)}
+	for name := range base.Attrs {
+		_, ok := full.Attrs[name]
+		// The other ReportInfo attributes are not inherited.
+		if !ok && (!strings.HasPrefix(name, "ReportInfo.") || name == "ReportInfo.Name" || name == "ReportInfo.Author" ||
+			name == "ReportInfo.Description" || name == "ReportInfo.Version") {
+			return nil
+		}
+	}
+	find := func(list []*serial.Element, e *serial.Element) *serial.Element {
+		for _, b := range list {
+			if b.Name == e.Name && b.Attrs["Name"] == e.Attrs["Name"] {
+				return b
+			}
+		}
+		return nil
+	}
+	for _, e := range base.Children {
+		switch e.Name {
+		case "Dictionary", "Styles":
+			// Items are inherited as a whole, by name.
+			own := find(full.Children, e)
+			if own == nil {
+				return nil
+			}
+			for _, item := range e.Children {
+				if find(own.Children, item) == nil {
+					return nil
+				}
+			}
+		case "ScriptText":
+			if find(full.Children, e) == nil {
+				return nil
+			}
+		}
+	}
+	var pages, basePages []*serial.Element
+	for _, e := range base.Children {
+		if e.Name == "ReportPage" {
+			basePages = append(basePages, e)
+		}
+	}
+	for _, e := range full.Children {
+		b := find(base.Children, e)
+		switch {
+		case e.Name == "ReportPage":
+			pages = append(pages, e)
+		case b == nil:
+			diff.Children = append(diff.Children, e)
+		case e.Name == "Dictionary" || e.Name == "Styles":
+			own := &serial.Element{Name: e.Name}
+			for _, item := range e.Children {
+				if bi := find(b.Children, item); bi == nil || !equalElements(bi, item) {
+					own.Children = append(own.Children, item)
+				}
+			}
+			if len(own.Children) > 0 || e.Name == "Dictionary" {
+				diff.Children = append(diff.Children, own)
+			}
+		case !equalElements(b, e):
+			diff.Children = append(diff.Children, e)
+		}
+	}
+	// ApplyBase puts the pages of the base first.
+	if len(pages) < len(basePages) {
+		return nil
+	}
+	for i, p := range pages {
+		if i < len(basePages) {
+			if p = diffObject(basePages[i], p); p == nil {
+				return nil
+			}
+		}
+		diff.Children = append(diff.Children, p)
+	}
+	return diff
+}
+
+// diffObject returns the <inherited> element that turns the page or object
+// base into full, or nil when there is none.
+func diffObject(base, full *serial.Element) *serial.Element {
+	name := full.Attrs["Name"]
+	if name == "" || base.Attrs["Name"] != name || base.Name != full.Name || strings.TrimSpace(base.Text) != strings.TrimSpace(full.Text) {
+		return nil
+	}
+	diff := &serial.Element{Name: "inherited", Attrs: map[string]string{"Name": name}}
+	for k, v := range full.Attrs {
+		if b, ok := base.Attrs[k]; !ok || b != v {
+			diff.Attrs[k] = v
+		}
+	}
+	for k := range base.Attrs {
+		if _, ok := full.Attrs[k]; !ok {
+			// ponytail: C# would write the default value here, which only the
+			// Serialize methods know; the complete report is saved instead.
+			return nil
+		}
+	}
+
+	// Collections without a name are replaced as a whole.
+	unnamed := func(e *serial.Element, tag string) []*serial.Element {
+		var list []*serial.Element
+		for _, c := range e.Children {
+			if c.Attrs["Name"] == "" && c.Name == tag {
+				list = append(list, c)
+			}
+		}
+		return list
+	}
+	var inherited []*serial.Element
+	for _, b := range base.Children {
+		if b.Attrs["Name"] != "" {
+			inherited = append(inherited, b)
+		} else if len(unnamed(full, b.Name)) == 0 {
+			return nil
+		}
+	}
+	order := map[int]int{}
+	for _, c := range full.Children {
+		kind := zOrderKind(c)
+		switch {
+		case c.Attrs["Name"] == "":
+			if !slices.EqualFunc(unnamed(base, c.Name), unnamed(full, c.Name), equalElements) {
+				diff.Children = append(diff.Children, c)
+			}
+		case len(inherited) > 0 && inherited[0].Attrs["Name"] == c.Attrs["Name"]:
+			d := diffObject(inherited[0], c)
+			if d == nil {
+				return nil
+			}
+			inherited = inherited[1:]
+			diff.Children = append(diff.Children, d)
+		default:
+			own := &serial.Element{Name: c.Name, Attrs: maps.Clone(c.Attrs), Children: c.Children, Text: c.Text}
+			own.Attrs["ZOrder"] = "-1"
+			if kind != 0 {
+				own.Attrs["ZOrder"] = strconv.Itoa(order[kind])
+			}
+			diff.Children = append(diff.Children, own)
+		}
+		order[kind]++
+	}
+	if len(inherited) > 0 {
+		return nil // removed or moved
+	}
+	return diff
+}
+
+func equalElements(a, b *serial.Element) bool {
+	return a.Name == b.Name && maps.Equal(a.Attrs, b.Attrs) && strings.TrimSpace(a.Text) == strings.TrimSpace(b.Text) &&
+		slices.EqualFunc(a.Children, b.Children, equalElements)
 }
 
 // LoadBase loads the base report via loader and applies it to r.

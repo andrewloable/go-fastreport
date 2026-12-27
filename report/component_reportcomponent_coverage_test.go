@@ -116,8 +116,8 @@ func TestComponentBase_Serialize_AllNonDefaultBranches(t *testing.T) {
 	mustHaveBool("Printable", false)
 	mustHaveStr("VisibleExpression", "[ShowIt]")
 	mustHaveStr("PrintableExpression", "[PrintIt]")
-	mustHaveInt("Anchor", int(AnchorRight|AnchorBottom))
-	mustHaveInt("Dock", int(DockFill))
+	mustHaveStr("Anchor", "Bottom, Right")
+	mustHaveStr("Dock", "Fill")
 	mustHaveInt("GroupIndex", 7)
 }
 
@@ -493,25 +493,14 @@ func TestReportComponentBase_Serialize_AllNonDefaultBranches(t *testing.T) {
 			t.Errorf("key %q = %v, want %q", key, v, want)
 		}
 	}
-	mustHaveInt := func(key string, want int) {
-		t.Helper()
-		v, ok := w.data[key]
-		if !ok {
-			t.Errorf("key %q not written", key)
-			return
-		}
-		if v != want {
-			t.Errorf("key %q = %v, want %d", key, v, want)
-		}
-	}
 
 	mustHaveBool("Exportable", false)
 	mustHaveStr("ExportableExpression", "[CanExport]")
 	mustHaveBool("CanGrow", true)
 	mustHaveBool("CanShrink", true)
 	mustHaveBool("GrowToBottom", true)
-	mustHaveInt("ShiftMode", int(ShiftWhenOverlapped))
-	mustHaveInt("PrintOn", int(PrintOnOddPages|PrintOnEvenPages))
+	mustHaveStr("ShiftMode", "WhenOverlapped")
+	mustHaveStr("PrintOn", "OddPages, EvenPages")
 	mustHaveBool("PageBreak", true)
 	mustHaveStr("Style", "MyStyle")
 	mustHaveStr("EvenStyle", "EvenStyle")
@@ -617,16 +606,17 @@ func TestReportComponentBase_Serialize_HyperlinkPartial(t *testing.T) {
 	}
 }
 
-// TestReportComponentBase_Serialize_ShiftModeAlways exercises the ShiftAlways branch.
-func TestReportComponentBase_Serialize_ShiftModeAlways(t *testing.T) {
+// TestReportComponentBase_Serialize_ShiftModeNever: Always is the C# default,
+// so only the other values are written.
+func TestReportComponentBase_Serialize_ShiftModeNever(t *testing.T) {
 	rc := NewReportComponentBase()
-	rc.SetShiftMode(ShiftAlways)
+	rc.SetShiftMode(ShiftNever)
 	w := newTestWriter()
 	if err := rc.Serialize(w); err != nil {
 		t.Fatalf("Serialize: %v", err)
 	}
-	if v, ok := w.data["ShiftMode"]; !ok || v != int(ShiftAlways) {
-		t.Errorf("ShiftMode = %v, want %d (ShiftAlways)", v, ShiftAlways)
+	if v, ok := w.data["ShiftMode"]; !ok || v != "Never" {
+		t.Errorf("ShiftMode = %v, want Never", v)
 	}
 }
 
@@ -638,8 +628,8 @@ func TestReportComponentBase_Serialize_PrintOnFirstPage(t *testing.T) {
 	if err := rc.Serialize(w); err != nil {
 		t.Fatalf("Serialize: %v", err)
 	}
-	if v, ok := w.data["PrintOn"]; !ok || v != int(PrintOnFirstPage) {
-		t.Errorf("PrintOn = %v, want %d", v, PrintOnFirstPage)
+	if v, ok := w.data["PrintOn"]; !ok || v != "FirstPage" {
+		t.Errorf("PrintOn = %v, want FirstPage", v)
 	}
 }
 
@@ -762,8 +752,8 @@ func TestReportComponentBase_Deserialize_DefaultValues(t *testing.T) {
 	if rc.GrowToBottom() {
 		t.Error("GrowToBottom default should be false")
 	}
-	if rc.ShiftMode() != ShiftNever {
-		t.Errorf("ShiftMode default = %d, want ShiftNever", rc.ShiftMode())
+	if rc.ShiftMode() != ShiftAlways {
+		t.Errorf("ShiftMode default = %d, want ShiftAlways", rc.ShiftMode())
 	}
 	if rc.PrintOn() != PrintOnAllPages {
 		t.Errorf("PrintOn default = %d, want PrintOnAllPages", rc.PrintOn())

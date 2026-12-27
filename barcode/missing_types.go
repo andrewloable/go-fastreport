@@ -319,6 +319,9 @@ func NewCode2of5IndustrialBarcode() *Code2of5IndustrialBarcode {
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (c *Code2of5IndustrialBarcode) SetCalcCheckSum(v bool) { c.CalcChecksum = v }
 
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (c *Code2of5IndustrialBarcode) GetCalcCheckSum() bool { return c.CalcChecksum }
+
 // DefaultValue returns the C# BarcodeBase.GetDefaultValue() default: "12345678".
 func (c *Code2of5IndustrialBarcode) DefaultValue() string { return "12345678" }
 
@@ -364,6 +367,9 @@ func NewCode2of5MatrixBarcode() *Code2of5MatrixBarcode {
 
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (c *Code2of5MatrixBarcode) SetCalcCheckSum(v bool) { c.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (c *Code2of5MatrixBarcode) GetCalcCheckSum() bool { return c.CalcChecksum }
 
 // DefaultValue returns the C# BarcodeBase.GetDefaultValue() default: "12345678".
 func (c *Code2of5MatrixBarcode) DefaultValue() string { return "12345678" }
@@ -413,6 +419,9 @@ func NewITF14Barcode() *ITF14Barcode {
 
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (i *ITF14Barcode) SetCalcCheckSum(v bool) { i.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (i *ITF14Barcode) GetCalcCheckSum() bool { return i.CalcChecksum }
 
 // DefaultValue returns a sample 14-digit ITF-14 value.
 func (i *ITF14Barcode) DefaultValue() string { return "12345678901231" }
@@ -487,6 +496,9 @@ func NewDeutscheIdentcodeBarcode() *DeutscheIdentcodeBarcode {
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (d *DeutscheIdentcodeBarcode) SetCalcCheckSum(v bool) { d.CalcChecksum = v }
 
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (d *DeutscheIdentcodeBarcode) GetCalcCheckSum() bool { return d.CalcChecksum }
+
 // SetPrintCheckSum sets the PrintCheckSum flag from FRX deserialization.
 // C# BarcodeDeutscheIdentcode serialises this as Barcode.DrawVerticalBearerBars (Barcode2of5.cs:183).
 func (d *DeutscheIdentcodeBarcode) SetPrintCheckSum(v bool) { d.PrintCheckSum = v }
@@ -549,6 +561,9 @@ func NewDeutscheLeitcodeBarcode() *DeutscheLeitcodeBarcode {
 
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (d *DeutscheLeitcodeBarcode) SetCalcCheckSum(v bool) { d.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (d *DeutscheLeitcodeBarcode) GetCalcCheckSum() bool { return d.CalcChecksum }
 
 // SetPrintCheckSum sets the PrintCheckSum flag from FRX deserialization.
 // C# BarcodeDeutscheLeitcode serialises this as Barcode.DrawVerticalBearerBars (Barcode2of5.cs:244).
@@ -698,6 +713,9 @@ func NewCode39ExtendedBarcode() *Code39ExtendedBarcode {
 
 // SetCalcCheckSum implements calcCheckSumSetter for FRX deserialization.
 func (c *Code39ExtendedBarcode) SetCalcCheckSum(v bool) { c.CalcChecksum = v }
+
+// GetCalcCheckSum returns the value of SetCalcCheckSum.
+func (c *Code39ExtendedBarcode) GetCalcCheckSum() bool { return c.CalcChecksum }
 
 // DefaultValue returns the C# BarcodeBase.GetDefaultValue() default: "12345678".
 func (c *Code39ExtendedBarcode) DefaultValue() string { return "12345678" }

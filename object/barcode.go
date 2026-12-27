@@ -254,6 +254,7 @@ func NewZipCodeObject() *ZipCodeObject {
 		brd.Lines[i].Width = 3
 	}
 	z.SetBorder(brd)
+	z.SetTypeDefaults()
 	return z
 }
 

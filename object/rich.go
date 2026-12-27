@@ -12,8 +12,6 @@ type RichObject struct {
 
 	// text holds the RTF content (may include [bracket] expressions).
 	text string
-	// canGrow allows the object to expand vertically to fit its content.
-	canGrow bool
 }
 
 // NewRichObject creates a RichObject with default settings.
@@ -35,12 +33,6 @@ func (r *RichObject) Text() string { return r.text }
 // SetText sets the RTF content.
 func (r *RichObject) SetText(v string) { r.text = v }
 
-// CanGrow reports whether the object may grow vertically.
-func (r *RichObject) CanGrow() bool { return r.canGrow }
-
-// SetCanGrow sets whether the object may grow vertically.
-func (r *RichObject) SetCanGrow(v bool) { r.canGrow = v }
-
 // Serialize writes RichObject properties that differ from defaults.
 func (r *RichObject) Serialize(w report.Writer) error {
 	if err := r.ReportComponentBase.Serialize(w); err != nil {
@@ -48,9 +40,6 @@ func (r *RichObject) Serialize(w report.Writer) error {
 	}
 	if r.text != "" {
 		w.WriteStr("Text", r.text)
-	}
-	if r.canGrow {
-		w.WriteBool("CanGrow", true)
 	}
 	return nil
 }
@@ -61,6 +50,5 @@ func (r *RichObject) Deserialize(rd report.Reader) error {
 		return err
 	}
 	r.text = rd.ReadStr("Text", "")
-	r.canGrow = rd.ReadBool("CanGrow", false)
 	return nil
 }

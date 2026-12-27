@@ -72,92 +72,92 @@ func deserializeBandBase(t *testing.T, xmlStr string) *band.BandBase {
 
 func TestTypeName_ChildBand(t *testing.T) {
 	c := band.NewChildBand()
-	if c.TypeName() != "Child" {
-		t.Errorf("ChildBand.TypeName = %q, want Child", c.TypeName())
+	if c.TypeName() != "ChildBand" {
+		t.Errorf("ChildBand.TypeName = %q, want ChildBand", c.TypeName())
 	}
 }
 
 func TestTypeName_PageHeaderBand(t *testing.T) {
 	b := band.NewPageHeaderBand()
-	if b.TypeName() != "PageHeader" {
-		t.Errorf("PageHeaderBand.TypeName = %q, want PageHeader", b.TypeName())
+	if b.TypeName() != "PageHeaderBand" {
+		t.Errorf("PageHeaderBand.TypeName = %q, want PageHeaderBand", b.TypeName())
 	}
 }
 
 func TestTypeName_PageFooterBand(t *testing.T) {
 	b := band.NewPageFooterBand()
-	if b.TypeName() != "PageFooter" {
-		t.Errorf("PageFooterBand.TypeName = %q, want PageFooter", b.TypeName())
+	if b.TypeName() != "PageFooterBand" {
+		t.Errorf("PageFooterBand.TypeName = %q, want PageFooterBand", b.TypeName())
 	}
 }
 
 func TestTypeName_ReportTitleBand(t *testing.T) {
 	b := band.NewReportTitleBand()
-	if b.TypeName() != "ReportTitle" {
-		t.Errorf("ReportTitleBand.TypeName = %q, want ReportTitle", b.TypeName())
+	if b.TypeName() != "ReportTitleBand" {
+		t.Errorf("ReportTitleBand.TypeName = %q, want ReportTitleBand", b.TypeName())
 	}
 }
 
 func TestTypeName_ReportSummaryBand(t *testing.T) {
 	b := band.NewReportSummaryBand()
-	if b.TypeName() != "ReportSummary" {
-		t.Errorf("ReportSummaryBand.TypeName = %q, want ReportSummary", b.TypeName())
+	if b.TypeName() != "ReportSummaryBand" {
+		t.Errorf("ReportSummaryBand.TypeName = %q, want ReportSummaryBand", b.TypeName())
 	}
 }
 
 func TestTypeName_GroupHeaderBand(t *testing.T) {
 	b := band.NewGroupHeaderBand()
-	if b.TypeName() != "GroupHeader" {
-		t.Errorf("GroupHeaderBand.TypeName = %q, want GroupHeader", b.TypeName())
+	if b.TypeName() != "GroupHeaderBand" {
+		t.Errorf("GroupHeaderBand.TypeName = %q, want GroupHeaderBand", b.TypeName())
 	}
 }
 
 func TestTypeName_GroupFooterBand(t *testing.T) {
 	b := band.NewGroupFooterBand()
-	if b.TypeName() != "GroupFooter" {
-		t.Errorf("GroupFooterBand.TypeName = %q, want GroupFooter", b.TypeName())
+	if b.TypeName() != "GroupFooterBand" {
+		t.Errorf("GroupFooterBand.TypeName = %q, want GroupFooterBand", b.TypeName())
 	}
 }
 
 func TestTypeName_DataHeaderBand(t *testing.T) {
 	b := band.NewDataHeaderBand()
-	if b.TypeName() != "DataHeader" {
-		t.Errorf("DataHeaderBand.TypeName = %q, want DataHeader", b.TypeName())
+	if b.TypeName() != "DataHeaderBand" {
+		t.Errorf("DataHeaderBand.TypeName = %q, want DataHeaderBand", b.TypeName())
 	}
 }
 
 func TestTypeName_DataFooterBand(t *testing.T) {
 	b := band.NewDataFooterBand()
-	if b.TypeName() != "DataFooter" {
-		t.Errorf("DataFooterBand.TypeName = %q, want DataFooter", b.TypeName())
+	if b.TypeName() != "DataFooterBand" {
+		t.Errorf("DataFooterBand.TypeName = %q, want DataFooterBand", b.TypeName())
 	}
 }
 
 func TestTypeName_ColumnHeaderBand(t *testing.T) {
 	b := band.NewColumnHeaderBand()
-	if b.TypeName() != "ColumnHeader" {
-		t.Errorf("ColumnHeaderBand.TypeName = %q, want ColumnHeader", b.TypeName())
+	if b.TypeName() != "ColumnHeaderBand" {
+		t.Errorf("ColumnHeaderBand.TypeName = %q, want ColumnHeaderBand", b.TypeName())
 	}
 }
 
 func TestTypeName_ColumnFooterBand(t *testing.T) {
 	b := band.NewColumnFooterBand()
-	if b.TypeName() != "ColumnFooter" {
-		t.Errorf("ColumnFooterBand.TypeName = %q, want ColumnFooter", b.TypeName())
+	if b.TypeName() != "ColumnFooterBand" {
+		t.Errorf("ColumnFooterBand.TypeName = %q, want ColumnFooterBand", b.TypeName())
 	}
 }
 
 func TestTypeName_OverlayBand(t *testing.T) {
 	b := band.NewOverlayBand()
-	if b.TypeName() != "Overlay" {
-		t.Errorf("OverlayBand.TypeName = %q, want Overlay", b.TypeName())
+	if b.TypeName() != "OverlayBand" {
+		t.Errorf("OverlayBand.TypeName = %q, want OverlayBand", b.TypeName())
 	}
 }
 
 func TestTypeName_DataBand(t *testing.T) {
 	b := band.NewDataBand()
-	if b.TypeName() != "Data" {
-		t.Errorf("DataBand.TypeName = %q, want Data", b.TypeName())
+	if b.TypeName() != "DataBand" {
+		t.Errorf("DataBand.TypeName = %q, want DataBand", b.TypeName())
 	}
 }
 

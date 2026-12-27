@@ -44,97 +44,32 @@ func (n *namedObj) TypeName() string                  { return "CustomName" }
 func (n *namedObj) Serialize(w report.Writer) error   { return nil }
 func (n *namedObj) Deserialize(r report.Reader) error { return nil }
 
-// ── flushPending: already-flushed is a no-op ─────────────────────────────────
+// ── nested elements ───────────────────────────────────────────────────────────
 
-func TestFlushPending_AlreadyFlushedNoOp(t *testing.T) {
+func TestWriter_NestedElements(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewWriter(&buf)
-	// Push an already-flushed element directly.
-	w.stack = append(w.stack, elementState{name: "Elem", flushed: true})
-	err := w.flushPending()
-	if err != nil {
-		t.Fatalf("flushPending on flushed element: expected nil error, got %v", err)
-	}
-	// Stack should still have the element (no mutation by flushPending).
-	if len(w.stack) != 1 {
-		t.Errorf("stack len: got %d, want 1", len(w.stack))
-	}
-}
-
-func TestFlushPending_EmptyStackNoOp(t *testing.T) {
-	var buf bytes.Buffer
-	w := NewWriter(&buf)
-	err := w.flushPending()
-	if err != nil {
-		t.Fatalf("flushPending on empty stack: expected nil, got %v", err)
-	}
-}
-
-// ── EndObject: un-flushed element (no children) emits self-closing tag ────────
-
-func TestEndObject_UnflushedElement(t *testing.T) {
-	var buf bytes.Buffer
-	w := NewWriter(&buf)
-	// Manually push an un-flushed element.
-	w.stack = append(w.stack, elementState{name: "SelfClose", flushed: false})
-	err := w.EndObject()
-	if err != nil {
-		t.Fatalf("EndObject: %v", err)
-	}
-	w.Flush() //nolint:errcheck
-	out := buf.String()
-	if !strings.Contains(out, "SelfClose") {
-		t.Errorf("expected SelfClose in output:\n%s", out)
-	}
-}
-
-// ── EndObject: already-flushed element skips StartElement emit ────────────────
-
-func TestEndObject_FlushedElementSkipsStart(t *testing.T) {
-	var buf bytes.Buffer
-	w := NewWriter(&buf)
-	if err := w.BeginObject("Parent"); err != nil {
-		t.Fatal(err)
-	}
-	// Force flush of Parent by opening a child.
-	if err := w.BeginObject("Child"); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.EndObject(); err != nil { // close Child
-		t.Fatal(err)
-	}
-	// Parent.flushed == true now — EndObject takes the already-flushed path.
-	if err := w.EndObject(); err != nil {
-		t.Fatalf("EndObject flushed parent: %v", err)
-	}
-	w.Flush() //nolint:errcheck
-}
-
-// ── BeginObject: flushPending is called when stack is non-empty ───────────────
-
-func TestBeginObject_FlushesParentBeforeChild(t *testing.T) {
-	var buf bytes.Buffer
-	w := NewWriter(&buf)
-
 	if err := w.BeginObject("Parent"); err != nil {
 		t.Fatal(err)
 	}
 	w.WriteStr("PA", "pval")
-
-	// BeginObject("Child") must call flushPending → Parent start tag emitted.
 	if err := w.BeginObject("Child"); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.stack) != 2 {
 		t.Errorf("stack len: got %d, want 2", len(w.stack))
 	}
-	// Parent should now be marked flushed.
-	if !w.stack[0].flushed {
-		t.Error("parent element should be marked flushed after child BeginObject")
+	for range 2 {
+		if err := w.EndObject(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	w.EndObject() //nolint:errcheck
-	w.EndObject() //nolint:errcheck
-	w.Flush()     //nolint:errcheck
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.String(), "<Parent PA=\"pval\">\n  <Child></Child>\n</Parent>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 // ── WriteObject: Serialize error propagation ──────────────────────────────────

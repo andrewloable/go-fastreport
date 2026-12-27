@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,65 +73,6 @@ func TestStylesSerializer_Serialize_EmptyStyleSheet(t *testing.T) {
 	// Serialize should write nothing (empty loop) and return nil.
 	if err := s.Serialize(w); err != nil {
 		t.Errorf("Serialize empty stylesheet: %v", err)
-	}
-}
-
-// ── formatBorderLinesLocal — all code paths ──────────────────────────────
-
-func TestFormatBorderLinesLocal_All_Internal(t *testing.T) {
-	if s := formatBorderLinesLocal(style.BorderLinesAll); s != "All" {
-		t.Errorf("BorderLinesAll → %q, want All", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_None_Internal(t *testing.T) {
-	if s := formatBorderLinesLocal(style.BorderLinesNone); s != "None" {
-		t.Errorf("BorderLinesNone → %q, want None", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_Left_Internal(t *testing.T) {
-	s := formatBorderLinesLocal(style.BorderLinesLeft)
-	if !strings.Contains(s, "Left") {
-		t.Errorf("Left → %q, expected to contain Left", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_Right_Internal(t *testing.T) {
-	s := formatBorderLinesLocal(style.BorderLinesRight)
-	if !strings.Contains(s, "Right") {
-		t.Errorf("Right → %q, expected to contain Right", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_Top_Internal(t *testing.T) {
-	s := formatBorderLinesLocal(style.BorderLinesTop)
-	if !strings.Contains(s, "Top") {
-		t.Errorf("Top → %q, expected to contain Top", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_Bottom_Internal(t *testing.T) {
-	s := formatBorderLinesLocal(style.BorderLinesBottom)
-	if !strings.Contains(s, "Bottom") {
-		t.Errorf("Bottom → %q, expected to contain Bottom", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_LeftRight_Internal(t *testing.T) {
-	s := formatBorderLinesLocal(style.BorderLinesLeft | style.BorderLinesRight)
-	if !strings.Contains(s, "Left") || !strings.Contains(s, "Right") {
-		t.Errorf("Left|Right → %q", s)
-	}
-}
-
-func TestFormatBorderLinesLocal_AllFour_Internal(t *testing.T) {
-	// Left|Right|Top|Bottom == 15 == BorderLinesAll, so "All" is expected.
-	combined := style.BorderLinesLeft | style.BorderLinesRight | style.BorderLinesTop | style.BorderLinesBottom
-	s := formatBorderLinesLocal(combined)
-	// Should equal "All" since it's the same bit mask.
-	if s != "All" {
-		t.Errorf("all four combined → %q, expected All (same as BorderLinesAll)", s)
 	}
 }
 
@@ -417,66 +359,6 @@ func TestSaveToString_Uncompressed(t *testing.T) {
 	}
 }
 
-// ── parseBorderLines — internal edge cases ───────────────────────────────
-
-func TestParseBorderLines_EmptyString(t *testing.T) {
-	result := parseBorderLines("")
-	if result != style.BorderLinesNone {
-		t.Errorf("parseBorderLines('') = %v, want BorderLinesNone", result)
-	}
-}
-
-func TestParseBorderLines_None(t *testing.T) {
-	result := parseBorderLines("None")
-	if result != style.BorderLinesNone {
-		t.Errorf("parseBorderLines('None') = %v", result)
-	}
-}
-
-func TestParseBorderLines_All(t *testing.T) {
-	result := parseBorderLines("All")
-	if result != style.BorderLinesAll {
-		t.Errorf("parseBorderLines('All') = %v, want BorderLinesAll", result)
-	}
-}
-
-func TestParseBorderLines_AllCaseInsensitive(t *testing.T) {
-	result := parseBorderLines("all")
-	if result != style.BorderLinesAll {
-		t.Errorf("parseBorderLines('all') = %v, want BorderLinesAll", result)
-	}
-}
-
-func TestParseBorderLines_NoneCaseInsensitive(t *testing.T) {
-	result := parseBorderLines("none")
-	if result != style.BorderLinesNone {
-		t.Errorf("parseBorderLines('none') = %v, want BorderLinesNone", result)
-	}
-}
-
-func TestParseBorderLines_Individual(t *testing.T) {
-	if r := parseBorderLines("Left"); r != style.BorderLinesLeft {
-		t.Errorf("Left → %v", r)
-	}
-	if r := parseBorderLines("Right"); r != style.BorderLinesRight {
-		t.Errorf("Right → %v", r)
-	}
-	if r := parseBorderLines("Top"); r != style.BorderLinesTop {
-		t.Errorf("Top → %v", r)
-	}
-	if r := parseBorderLines("Bottom"); r != style.BorderLinesBottom {
-		t.Errorf("Bottom → %v", r)
-	}
-}
-
-func TestParseBorderLines_Combined(t *testing.T) {
-	r := parseBorderLines("Left,Top")
-	want := style.BorderLinesLeft | style.BorderLinesTop
-	if r != want {
-		t.Errorf("Left,Top → %v, want %v", r, want)
-	}
-}
-
 // ── Watermark.Serialize — non-default image transparency ─────────────────
 
 func TestWatermark_Serialize_ImageTransparency(t *testing.T) {
@@ -497,8 +379,8 @@ func TestWatermark_Serialize_ImageTransparency(t *testing.T) {
 	}
 }
 
-func TestWatermark_Serialize_DefaultFont_NotWritten(t *testing.T) {
-	// The default font (Arial, 60) should NOT be written.
+func TestWatermark_Serialize_DefaultFont_Written(t *testing.T) {
+	// C# always writes the font (Watermark.cs:299).
 	pg := NewReportPage()
 	pg.SetName("WMDefFont")
 	pg.Watermark.Enabled = true
@@ -510,8 +392,8 @@ func TestWatermark_Serialize_DefaultFont_NotWritten(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveToString: %v", err)
 	}
-	if strings.Contains(s, "Watermark.Font") {
-		t.Error("Watermark.Font should not appear when font is default")
+	if !strings.Contains(s, `Watermark.Font="Arial, 60pt"`) {
+		t.Errorf("no Watermark.Font in %s", s)
 	}
 }
 
@@ -739,7 +621,7 @@ func TestStyleEntrySerializer_Serialize_WithBorderColor(t *testing.T) {
 	ss := r.Styles()
 	e := &style.StyleEntry{
 		Name:        "BC",
-		BorderColor: style.ColorBlack,
+		BorderColor: color.RGBA{R: 255, A: 255}, // black is the default
 	}
 	ss.Add(e)
 

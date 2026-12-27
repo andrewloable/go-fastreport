@@ -548,7 +548,7 @@ func TestTableBase_Serialize_AllNonDefaultBranchesDirect(t *testing.T) {
 	tbl := NewTableObject()
 	tbl.SetFixedRows(2)             // non-zero → WriteInt("FixedRows")
 	tbl.SetFixedColumns(1)          // non-zero → WriteInt("FixedColumns")
-	tbl.SetLayout(TableLayoutDownThenAcross) // != 0 → WriteInt("Layout")
+	tbl.SetLayout(TableLayoutDownThenAcross) // != 0 → WriteStr("Layout")
 	tbl.SetPrintOnParent(true)      // true → WriteBool("PrintOnParent")
 	tbl.SetWrappedGap(8)            // non-zero → WriteFloat("WrappedGap")
 	tbl.SetRepeatHeaders(false)     // != true default → WriteBool("RepeatHeaders", false)
@@ -575,8 +575,8 @@ func TestTableBase_Serialize_AllNonDefaultBranchesDirect(t *testing.T) {
 	if !found(w.intCalls, "FixedColumns") {
 		t.Error("expected WriteInt(FixedColumns)")
 	}
-	if !found(w.intCalls, "Layout") {
-		t.Error("expected WriteInt(Layout)")
+	if !found(w.strCalls, "Layout") {
+		t.Error("expected WriteStr(Layout)")
 	}
 	if !found(w.boolCalls, "PrintOnParent") {
 		t.Error("expected WriteBool(PrintOnParent)")

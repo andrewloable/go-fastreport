@@ -236,7 +236,7 @@ func TestRichObject_Deserialize_WithFields(t *testing.T) {
 	if rich.text != "{\\rtf1 test}" {
 		t.Errorf("text: got %q", rich.text)
 	}
-	if !rich.canGrow {
+	if !rich.CanGrow() {
 		t.Error("canGrow should be true")
 	}
 }

@@ -13,58 +13,17 @@ import (
 	"github.com/andrewloable/go-fastreport/data"
 )
 
-// ─── hasDictionaryContent ─────────────────────────────────────────────────────
-
-func TestHasDictionaryContent_Empty(t *testing.T) {
-	d := data.NewDictionary()
-	if hasDictionaryContent(d) {
-		t.Error("empty dictionary should not have content")
-	}
-}
-
-func TestHasDictionaryContent_WithParameter(t *testing.T) {
-	d := data.NewDictionary()
-	d.AddParameter(&data.Parameter{Name: "P1"})
-	if !hasDictionaryContent(d) {
-		t.Error("dictionary with a parameter should have content")
-	}
-}
-
-func TestHasDictionaryContent_WithTotal(t *testing.T) {
-	d := data.NewDictionary()
-	d.AddTotal(&data.Total{Name: "T1"})
-	if !hasDictionaryContent(d) {
-		t.Error("dictionary with a total should have content")
-	}
-}
-
-func TestHasDictionaryContent_WithRelation(t *testing.T) {
-	d := data.NewDictionary()
-	d.AddRelation(&data.Relation{Name: "R1"})
-	if !hasDictionaryContent(d) {
-		t.Error("dictionary with a relation should have content")
-	}
-}
-
-func TestHasDictionaryContent_WithDataSource(t *testing.T) {
-	d := data.NewDictionary()
-	d.AddDataSource(data.NewBusinessObjectDataSource("DS", nil))
-	if !hasDictionaryContent(d) {
-		t.Error("dictionary with a data source should have content")
-	}
-}
-
 // ─── save round-trip: empty dictionary ───────────────────────────────────────
 
-func TestSaveTo_EmptyDictionary_NoDictionaryElement(t *testing.T) {
-	// A report with an empty dictionary should NOT emit a <Dictionary/> element.
+func TestSaveTo_EmptyDictionary(t *testing.T) {
+	// C# writes the dictionary also when it is empty (Report.cs:1918).
 	r := NewReport()
 	xml, err := r.SaveToString()
 	if err != nil {
 		t.Fatalf("SaveToString: %v", err)
 	}
-	if strings.Contains(xml, "<Dictionary") {
-		t.Errorf("empty dictionary should not produce <Dictionary> element; xml:\n%s", xml)
+	if !strings.Contains(xml, "<Dictionary>") {
+		t.Errorf("no <Dictionary> element; xml:\n%s", xml)
 	}
 }
 

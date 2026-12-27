@@ -555,7 +555,7 @@ func TestRoundTrip_SaveLoad_Page_With_Band_And_Object(t *testing.T) {
 	for _, want := range []string{
 		"<Report", "SalesReport",
 		"<ReportPage", "Page1",
-		"<Data ", "<TextObject", "Hello [Name]",
+		"<DataBand ", "<TextObject", "Hello [Name]",
 	} {
 		if !strings.Contains(xmlStr, want) {
 			t.Errorf("SaveToString: XML missing %q:\n%s", want, xmlStr)
@@ -637,7 +637,7 @@ func TestRoundTrip_SaveLoad_PageHeaderFooter(t *testing.T) {
 		t.Fatalf("SaveToString: %v", err)
 	}
 
-	for _, want := range []string{"<PageHeader ", "<PageFooter "} {
+	for _, want := range []string{"<PageHeaderBand ", "<PageFooterBand "} {
 		if !strings.Contains(xmlStr, want) {
 			t.Errorf("XML missing %q:\n%s", want, xmlStr)
 		}

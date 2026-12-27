@@ -103,7 +103,7 @@ func TestBandBase_serializeChildren_ErrorPropagation(t *testing.T) {
 	w := newMockWriter()
 	w.failWriteObject = true
 
-	err := b.serializeChildren(w)
+	err := b.serializeChildren(w, nil)
 	if err == nil {
 		t.Error("serializeChildren should propagate WriteObject error")
 	}
@@ -119,7 +119,7 @@ func TestBandBase_serializeChildren_NoError(t *testing.T) {
 	w := newMockWriter()
 	w.failWriteObject = false
 
-	err := b.serializeChildren(w)
+	err := b.serializeChildren(w, nil)
 	if err != nil {
 		t.Errorf("serializeChildren should not error, got: %v", err)
 	}

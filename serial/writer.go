@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/andrewloable/go-fastreport/report"
@@ -39,15 +41,17 @@ type TypeNamer interface {
 type Writer struct {
 	enc   *xml.Encoder
 	w     io.Writer
-	stack []elementState // open element stack
+	stack []*node // open elements
 }
 
-// elementState tracks an open XML element so that attributes can be written
-// before any child elements are emitted and the element can be properly closed.
-type elementState struct {
-	name   string
-	attrs  []xml.Attr
-	flushed bool // true once the start element has been written to enc
+// node is an element that is still being built. Like the XmlItem tree of the C#
+// FRWriter, it is written when it is complete, so an object may write
+// attributes after its children.
+type node struct {
+	name     string
+	attrs    []xml.Attr
+	children []*node
+	text     string
 }
 
 // NewWriter creates a Writer that writes FRX XML to w.
@@ -65,38 +69,48 @@ func (w *Writer) WriteHeader() error {
 }
 
 // BeginObject opens a new XML element with the given type name.
-// All subsequent WriteStr/WriteInt/WriteBool/WriteFloat calls accumulate
-// as attributes on this element until EndObject or a nested BeginObject is
-// called, at which point the start tag is flushed.
+// All subsequent WriteStr/WriteInt/WriteBool/WriteFloat calls set attributes
+// of this element until EndObject or a nested BeginObject is called.
 func (w *Writer) BeginObject(name string) error {
-	// Flush any un-flushed ancestor start tag before we can nest.
-	if err := w.flushPending(); err != nil {
-		return err
+	n := &node{name: name}
+	if len(w.stack) > 0 {
+		top := w.stack[len(w.stack)-1]
+		top.children = append(top.children, n)
 	}
-	w.stack = append(w.stack, elementState{name: name})
+	w.stack = append(w.stack, n)
 	return nil
 }
 
-// EndObject closes the innermost open element.
+// EndObject closes the innermost open element. Closing the outermost one
+// writes it with all its content.
 func (w *Writer) EndObject() error {
 	if len(w.stack) == 0 {
 		return fmt.Errorf("serial: EndObject called with empty stack")
 	}
-	top := &w.stack[len(w.stack)-1]
-	if !top.flushed {
-		// Element has no children — emit a self-closing start tag then end.
-		if err := w.enc.EncodeToken(xml.StartElement{
-			Name:  xml.Name{Local: top.name},
-			Attr:  top.attrs,
-		}); err != nil {
+	top := w.stack[len(w.stack)-1]
+	w.stack = w.stack[:len(w.stack)-1]
+	if len(w.stack) > 0 {
+		return nil
+	}
+	return w.encode(top)
+}
+
+func (w *Writer) encode(n *node) error {
+	start := xml.StartElement{Name: xml.Name{Local: n.name}, Attr: n.attrs}
+	if err := w.enc.EncodeToken(start); err != nil {
+		return err
+	}
+	if n.text != "" {
+		if err := w.enc.EncodeToken(xml.CharData(n.text)); err != nil {
 			return err
 		}
 	}
-	if err := w.enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: top.name}}); err != nil {
-		return err
+	for _, child := range n.children {
+		if err := w.encode(child); err != nil {
+			return err
+		}
 	}
-	w.stack = w.stack[:len(w.stack)-1]
-	return nil
+	return w.enc.EncodeToken(start.End())
 }
 
 // WriteObject writes obj as a child XML element.
@@ -106,14 +120,7 @@ func (w *Writer) EndObject() error {
 //
 // WriteObject satisfies report.Writer.
 func (w *Writer) WriteObject(obj report.Serializable) error {
-	name := typeNameOf(obj)
-	if err := w.BeginObject(name); err != nil {
-		return err
-	}
-	if err := obj.Serialize(w); err != nil {
-		return err
-	}
-	return w.EndObject()
+	return w.WriteObjectNamed(typeNameOf(obj), obj)
 }
 
 // WriteObjectNamed writes obj as a child element with an explicit element name.
@@ -126,7 +133,37 @@ func (w *Writer) WriteObjectNamed(name string, obj report.Serializable) error {
 	if err := obj.Serialize(w); err != nil {
 		return err
 	}
+	if u, ok := obj.(unsupportedHolder); ok {
+		if err := w.writeUnsupported(u.Unsupported()); err != nil {
+			return err
+		}
+	}
 	return w.EndObject()
+}
+
+// unsupportedHolder is implemented by report.BaseObject.
+type unsupportedHolder interface {
+	Unsupported() *report.Unsupported
+}
+
+// writeUnsupported adds what the reader did not understand to the current
+// element. What the object wrote itself wins.
+func (w *Writer) writeUnsupported(u *report.Unsupported) error {
+	if u == nil {
+		return nil
+	}
+	top := w.stack[len(w.stack)-1]
+	for _, name := range slices.Sorted(maps.Keys(u.Attrs)) {
+		if !slices.ContainsFunc(top.attrs, func(a xml.Attr) bool { return a.Name.Local == name }) {
+			w.addAttr(name, u.Attrs[name])
+		}
+	}
+	for _, child := range u.Children {
+		if err := w.WriteObject(child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // WriteElementText writes a child element whose content is text, e.g.
@@ -135,12 +172,7 @@ func (w *Writer) WriteElementText(name, text string) error {
 	if err := w.BeginObject(name); err != nil {
 		return err
 	}
-	if err := w.flushPending(); err != nil {
-		return err
-	}
-	if err := w.enc.EncodeToken(xml.CharData(text)); err != nil {
-		return err
-	}
+	w.stack[len(w.stack)-1].text = text
 	return w.EndObject()
 }
 
@@ -177,38 +209,25 @@ func (w *Writer) Flush() error {
 
 // ── internal helpers ──────────────────────────────────────────────────────────
 
-// addAttr appends an XML attribute to the current open element.
+// addAttr sets an attribute of the current open element. Setting it again
+// replaces the value, like C# XmlItem.SetProp: an element with the same
+// attribute twice is not valid XML.
 // If there is no open element the call is a no-op (defensive).
 func (w *Writer) addAttr(name, value string) {
 	if len(w.stack) == 0 {
 		return
 	}
-	top := &w.stack[len(w.stack)-1]
+	top := w.stack[len(w.stack)-1]
+	for i := range top.attrs {
+		if top.attrs[i].Name.Local == name {
+			top.attrs[i].Value = value
+			return
+		}
+	}
 	top.attrs = append(top.attrs, xml.Attr{
 		Name:  xml.Name{Local: name},
 		Value: value,
 	})
-}
-
-// flushPending writes the StartElement token for the top-of-stack element if
-// it has not been written yet.  This is called whenever a child element is
-// about to be opened so that the parent's start tag is emitted first.
-func (w *Writer) flushPending() error {
-	if len(w.stack) == 0 {
-		return nil
-	}
-	top := &w.stack[len(w.stack)-1]
-	if top.flushed {
-		return nil
-	}
-	if err := w.enc.EncodeToken(xml.StartElement{
-		Name: xml.Name{Local: top.name},
-		Attr: top.attrs,
-	}); err != nil {
-		return err
-	}
-	top.flushed = true
-	return nil
 }
 
 // typeNameOf returns the FRX element name for obj.

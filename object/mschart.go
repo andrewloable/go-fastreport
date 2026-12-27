@@ -324,14 +324,7 @@ func (m *MSChartObject) DeserializeChild(childType string, r report.Reader) bool
 	if childType == "MSChartSeries" {
 		s := NewMSChartSeries()
 		_ = s.Deserialize(r)
-		// Drain any grandchildren.
-		for {
-			_, ok := r.NextChild()
-			if !ok {
-				break
-			}
-			if r.FinishChild() != nil { break }
-		}
+		readChildren(r, s, nil)
 		m.Series = append(m.Series, s)
 		return true
 	}

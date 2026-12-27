@@ -95,7 +95,7 @@ func NewTableCell() *TableCell {
 		colSpan:    1,
 		rowSpan:    1,
 	}
-	c.SetPadding(object.Padding{Left: 2, Top: 1, Right: 2, Bottom: 1})
+	c.SetDefaultPadding(object.Padding{Left: 2, Top: 1, Right: 2, Bottom: 1})
 	return c
 }
 
@@ -197,6 +197,7 @@ func (c *TableCell) DeserializeChild(childType string, r report.Reader) bool {
 		return false
 	}
 	_ = obj.Deserialize(r)
+	readChildren(r, obj)
 	if s, ok := obj.(report.Serializable); ok {
 		c.AddObject(s)
 	}

@@ -62,7 +62,7 @@ func TestDeserializeChildren_IsContainerFallback(t *testing.T) {
 		objects: report.NewObjectCollection(),
 	}
 
-	deserializeChildren(rdr, parent)
+	rdr.ReadChildren(parent)
 
 	if parent.objects.Len() == 0 {
 		t.Error("expected child to be added to container.Objects() via isContainer branch")

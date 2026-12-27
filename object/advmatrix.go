@@ -4,6 +4,7 @@ import (
 	"image/color"
 
 	"github.com/andrewloable/go-fastreport/report"
+	"github.com/andrewloable/go-fastreport/serial"
 	"github.com/andrewloable/go-fastreport/style"
 	"github.com/andrewloable/go-fastreport/utils"
 )
@@ -12,6 +13,8 @@ import (
 // AdvMatrixDescriptor holds the definition of a row or column dimension
 // in an AdvMatrixObject.
 type AdvMatrixDescriptor struct {
+	report.UnsupportedStore
+
 	// Expression is the data binding expression for this dimension.
 	Expression string
 	// DisplayText is the header text (may contain expressions).
@@ -24,6 +27,8 @@ type AdvMatrixDescriptor struct {
 
 // AdvMatrixColumn holds the physical column definition from the FRX layout.
 type AdvMatrixColumn struct {
+	report.UnsupportedStore
+
 	Name     string
 	Width    float32
 	AutoSize bool
@@ -31,6 +36,8 @@ type AdvMatrixColumn struct {
 
 // AdvMatrixCell holds a single cell within a physical row of the AdvMatrix table.
 type AdvMatrixCell struct {
+	report.UnsupportedStore
+
 	Name      string
 	Width     float32
 	Height    float32
@@ -50,6 +57,8 @@ type AdvMatrixCell struct {
 // MatrixButton holds the minimal properties of a MatrixCollapseButton or
 // MatrixSortButton embedded in a TableCell.
 type MatrixButton struct {
+	report.UnsupportedStore
+
 	// TypeName is "MatrixCollapseButton" or "MatrixSortButton".
 	TypeName string
 	Name     string
@@ -64,6 +73,8 @@ type MatrixButton struct {
 
 // AdvMatrixRow holds a physical row definition and its cells.
 type AdvMatrixRow struct {
+	report.UnsupportedStore
+
 	Name     string
 	Height   float32
 	AutoSize bool
@@ -109,6 +120,12 @@ func (a *AdvMatrixObject) TypeName() string { return "AdvMatrixObject" }
 
 // Serialize writes AdvMatrixObject properties that differ from defaults.
 func (a *AdvMatrixObject) Serialize(w report.Writer) error {
+	if err := w.WriteObjectNamed("Columns", advDescriptors(a.Columns)); err != nil {
+		return err
+	}
+	if err := w.WriteObjectNamed("Rows", advDescriptors(a.Rows)); err != nil {
+		return err
+	}
 	if err := a.ReportComponentBase.Serialize(w); err != nil {
 		return err
 	}
@@ -132,12 +149,54 @@ func (a *AdvMatrixObject) Serialize(w report.Writer) error {
 
 // ── Serialize/Deserialize for sub-types ───────────────────────────────────────
 
+// Default size of a TableColumn and a TableRow, see table.NewTableColumn.
+const (
+	advDefaultWidth  = 66.15
+	advDefaultHeight = 18.9
+)
+
+// advDescriptors writes a <Columns> or <Rows> element.
+type advDescriptors []*AdvMatrixDescriptor
+
+func (l advDescriptors) Serialize(w report.Writer) error {
+	for _, d := range l {
+		if err := w.WriteObjectNamed("Descriptor", d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l advDescriptors) Deserialize(report.Reader) error { return nil }
+
+// Serialize writes the descriptor with its nested descriptors.
+func (d *AdvMatrixDescriptor) Serialize(w report.Writer) error {
+	if d.Expression != "" {
+		w.WriteStr("Expression", d.Expression)
+	}
+	if d.DisplayText != "" {
+		w.WriteStr("DisplayText", d.DisplayText)
+	}
+	if d.Sort != "" {
+		w.WriteStr("Sort", d.Sort)
+	}
+	return advDescriptors(d.Children).Serialize(w)
+}
+
+// Deserialize reads the attributes of the descriptor.
+func (d *AdvMatrixDescriptor) Deserialize(r report.Reader) error {
+	d.Expression = r.ReadStr("Expression", "")
+	d.DisplayText = r.ReadStr("DisplayText", "")
+	d.Sort = r.ReadStr("Sort", "")
+	return nil
+}
+
 // Serialize writes AdvMatrixColumn properties.
 func (c *AdvMatrixColumn) Serialize(w report.Writer) error {
 	if c.Name != "" {
 		w.WriteStr("Name", c.Name)
 	}
-	if c.Width != 0 {
+	if c.Width != advDefaultWidth {
 		w.WriteFloat("Width", c.Width)
 	}
 	if c.AutoSize {
@@ -149,7 +208,7 @@ func (c *AdvMatrixColumn) Serialize(w report.Writer) error {
 // Deserialize reads AdvMatrixColumn properties.
 func (c *AdvMatrixColumn) Deserialize(r report.Reader) error {
 	c.Name = r.ReadStr("Name", "")
-	c.Width = r.ReadFloat("Width", 0)
+	c.Width = r.ReadFloat("Width", advDefaultWidth)
 	c.AutoSize = r.ReadBool("AutoSize", false)
 	return nil
 }
@@ -159,7 +218,7 @@ func (row *AdvMatrixRow) Serialize(w report.Writer) error {
 	if row.Name != "" {
 		w.WriteStr("Name", row.Name)
 	}
-	if row.Height != 0 {
+	if row.Height != advDefaultHeight {
 		w.WriteFloat("Height", row.Height)
 	}
 	if row.AutoSize {
@@ -176,7 +235,7 @@ func (row *AdvMatrixRow) Serialize(w report.Writer) error {
 // Deserialize reads AdvMatrixRow properties (cells deserialized via DeserializeChild).
 func (row *AdvMatrixRow) Deserialize(r report.Reader) error {
 	row.Name = r.ReadStr("Name", "")
-	row.Height = r.ReadFloat("Height", 0)
+	row.Height = r.ReadFloat("Height", advDefaultHeight)
 	row.AutoSize = r.ReadBool("AutoSize", false)
 	return nil
 }
@@ -202,20 +261,13 @@ func (cell *AdvMatrixCell) Serialize(w report.Writer) error {
 		w.WriteStr("Text", cell.Text)
 	}
 	if cell.HorzAlign != 0 {
-		w.WriteInt("HorzAlign", cell.HorzAlign)
+		w.WriteStr("HorzAlign", formatHorzAlign(HorzAlign(cell.HorzAlign)))
 	}
 	if cell.VertAlign != 0 {
-		w.WriteInt("VertAlign", cell.VertAlign)
+		w.WriteStr("VertAlign", formatVertAlign(VertAlign(cell.VertAlign)))
 	}
-	if cell.Border != nil && cell.Border.VisibleLines != 0 {
-		bl := formatBorderLinesStr(cell.Border.VisibleLines)
-		if bl != "" {
-			w.WriteStr("Border.Lines", bl)
-		}
-		if len(cell.Border.Lines) > 0 && cell.Border.Lines[0] != nil {
-			c := cell.Border.Lines[0].Color
-			w.WriteStr("Border.Color", utils.FormatColor(c))
-		}
+	if cell.Border != nil {
+		report.SerializeBorderFrom(w, cell.Border)
 	}
 	if cell.FillColor != nil {
 		w.WriteStr("Fill.Color", utils.FormatColor(*cell.FillColor))
@@ -229,26 +281,6 @@ func (cell *AdvMatrixCell) Serialize(w report.Writer) error {
 		}
 	}
 	return nil
-}
-
-// formatBorderLinesStr converts a BorderLines bitmask to the FRX string form.
-func formatBorderLinesStr(bl style.BorderLines) string {
-	switch bl {
-	case style.BorderLinesAll:
-		return "All"
-	case style.BorderLinesNone:
-		return "None"
-	case style.BorderLinesLeft:
-		return "Left"
-	case style.BorderLinesRight:
-		return "Right"
-	case style.BorderLinesTop:
-		return "Top"
-	case style.BorderLinesBottom:
-		return "Bottom"
-	default:
-		return ""
-	}
 }
 
 // Deserialize reads AdvMatrixCell properties.
@@ -267,24 +299,9 @@ func (cell *AdvMatrixCell) Deserialize(r report.Reader) error {
 	if cell.RowSpan < 1 {
 		cell.RowSpan = 1
 	}
-	// Parse border.
-	borderLines := r.ReadStr("Border.Lines", "")
-	borderColor := r.ReadStr("Border.Color", "")
-	if borderLines != "" || borderColor != "" {
-		b := style.NewBorder()
-		if borderLines != "" {
-			bl := parseBorderLinesStr(borderLines)
-			b.VisibleLines = bl
-		}
-		if borderColor != "" {
-			if c, err := utils.ParseColor(borderColor); err == nil {
-				for i := range b.Lines {
-					if b.Lines[i] != nil {
-						b.Lines[i].Color = c
-					}
-				}
-			}
-		}
+	cell.Border = nil
+	b := style.NewBorder()
+	if report.DeserializeBorderInto(r, b); !b.Equals(style.NewBorder()) {
 		cell.Border = b
 	}
 	// Parse fill color.
@@ -299,26 +316,6 @@ func (cell *AdvMatrixCell) Deserialize(r report.Reader) error {
 		cell.Font = &f
 	}
 	return nil
-}
-
-// parseBorderLinesStr converts the FRX Border.Lines string to a BorderLines bitmask.
-func parseBorderLinesStr(s string) style.BorderLines {
-	switch s {
-	case "All":
-		return style.BorderLinesLeft | style.BorderLinesRight | style.BorderLinesTop | style.BorderLinesBottom
-	case "None":
-		return 0
-	case "Left":
-		return style.BorderLinesLeft
-	case "Right":
-		return style.BorderLinesRight
-	case "Top":
-		return style.BorderLinesTop
-	case "Bottom":
-		return style.BorderLinesBottom
-	default:
-		return 0
-	}
 }
 
 // Serialize writes MatrixButton properties.
@@ -378,102 +375,82 @@ func (a *AdvMatrixObject) Deserialize(r report.Reader) error {
 func (a *AdvMatrixObject) DeserializeChild(childType string, r report.Reader) bool {
 	switch childType {
 	case "TableColumn":
-		col := &AdvMatrixColumn{
-			Name:     r.ReadStr("Name", ""),
-			Width:    r.ReadFloat("Width", 0),
-			AutoSize: r.ReadBool("AutoSize", false),
-		}
+		col := &AdvMatrixColumn{}
+		_ = col.Deserialize(r)
+		readChildren(r, col, nil)
 		a.TableColumns = append(a.TableColumns, col)
-		// TableColumn has no children.
 		return true
 
 	case "TableRow":
-		row := &AdvMatrixRow{
-			Name:     r.ReadStr("Name", ""),
-			Height:   r.ReadFloat("Height", 0),
-			AutoSize: r.ReadBool("AutoSize", false),
-		}
-		// Iterate TableCell children of this row.
-		for {
-			ct, ok := r.NextChild()
-			if !ok {
-				break
+		row := &AdvMatrixRow{}
+		_ = row.Deserialize(r)
+		readChildren(r, row, func(ct string) bool {
+			if ct != "TableCell" {
+				return false
 			}
-			if ct == "TableCell" {
-				cell := &AdvMatrixCell{}
-				_ = cell.Deserialize(r)
-				// Iterate children of the cell (MatrixCollapseButton, MatrixSortButton).
-				for {
-					btnType, ok2 := r.NextChild()
-					if !ok2 {
-						break
-					}
-					if btnType == "MatrixCollapseButton" || btnType == "MatrixSortButton" {
-						btn := &MatrixButton{
-							TypeName:               btnType,
-							Name:                   r.ReadStr("Name", ""),
-							Left:                   r.ReadFloat("Left", 0),
-							Width:                  r.ReadFloat("Width", 0),
-							Height:                 r.ReadFloat("Height", 0),
-							Dock:                   r.ReadStr("Dock", ""),
-							SymbolSize:             r.ReadFloat("SymbolSize", 0),
-							Symbol:                 r.ReadStr("Symbol", ""),
-							ShowCollapseExpandMenu: r.ReadBool("ShowCollapseExpandMenu", false),
-						}
-						cell.Buttons = append(cell.Buttons, btn)
-					}
-					// Drain any grandchildren of the button (none expected in practice).
-					drainAdvChildren(r)
-					if r.FinishChild() != nil { break }
+			cell := &AdvMatrixCell{}
+			_ = cell.Deserialize(r)
+			readChildren(r, cell, func(ct string) bool {
+				if ct != "MatrixCollapseButton" && ct != "MatrixSortButton" {
+					return false
 				}
-				row.Cells = append(row.Cells, cell)
-			} else {
-				// Drain unexpected row children.
-				drainAdvChildren(r)
-			}
-			if r.FinishChild() != nil { break }
-		}
+				btn := &MatrixButton{TypeName: ct}
+				_ = btn.Deserialize(r)
+				readChildren(r, btn, nil)
+				cell.Buttons = append(cell.Buttons, btn)
+				return true
+			})
+			row.Cells = append(row.Cells, cell)
+			return true
+		})
 		a.TableRows = append(a.TableRows, row)
 		return true
 
 	case "Columns":
-		for {
-			ct, ok := r.NextChild()
-			if !ok {
-				break
-			}
-			if ct == "Descriptor" {
-				d := readAdvDescriptor(r)
-				a.Columns = append(a.Columns, d)
-			} else {
-				drainAdvChildren(r)
-			}
-			if r.FinishChild() != nil { break }
-		}
+		a.Columns = append(a.Columns, readAdvDescriptors(r, nil)...)
 		return true
 
 	case "Rows":
-		for {
-			ct, ok := r.NextChild()
-			if !ok {
-				break
-			}
-			if ct == "Descriptor" {
-				d := readAdvDescriptor(r)
-				a.Rows = append(a.Rows, d)
-			} else {
-				drainAdvChildren(r)
-			}
-			if r.FinishChild() != nil { break }
-		}
+		a.Rows = append(a.Rows, readAdvDescriptors(r, nil)...)
 		return true
 
 	case "MatrixCollapseButton", "MatrixSortButton", "Cells", "MatrixRows", "MatrixColumns":
-		// These appear at the AdvMatrix level in some FRX variants; drain them.
-		drainAdvChildren(r)
+		// These appear at the AdvMatrix level in some FRX variants; only keep
+		// them for saving.
+		if sr, ok := r.(*serial.Reader); ok {
+			sr.KeepUnsupported(a, sr.ReadElement())
+		} else {
+			drainAdvChildren(r)
+		}
 		return true
 	}
 	return false
+}
+
+// readChildren keeps the attributes that obj did not read, and reads its
+// children. read returns false for a child that it does not know: its source is
+// kept for saving. read may be nil.
+func readChildren(r report.Reader, obj any, read func(childType string) bool) {
+	sr, isSerial := r.(*serial.Reader)
+	if isSerial {
+		sr.KeepUnsupported(obj)
+	}
+	for {
+		ct, ok := r.NextChild()
+		if !ok {
+			return
+		}
+		if read == nil || !read(ct) {
+			if isSerial {
+				sr.KeepUnknownChild(obj)
+				continue
+			}
+			drainAdvChildren(r)
+		}
+		if r.FinishChild() != nil {
+			return
+		}
+	}
 }
 
 // drainAdvChildren discards all children of the current element (recursive).
@@ -488,25 +465,24 @@ func drainAdvChildren(r report.Reader) {
 	}
 }
 
+// readAdvDescriptors reads the Descriptor children of the current element,
+// whose own data belongs to obj (nil for a <Columns> or <Rows> element).
+func readAdvDescriptors(r report.Reader, obj any) []*AdvMatrixDescriptor {
+	var list []*AdvMatrixDescriptor
+	readChildren(r, obj, func(ct string) bool {
+		if ct != "Descriptor" {
+			return false
+		}
+		list = append(list, readAdvDescriptor(r))
+		return true
+	})
+	return list
+}
+
 // readAdvDescriptor reads a single Descriptor element and its children.
 func readAdvDescriptor(r report.Reader) *AdvMatrixDescriptor {
-	d := &AdvMatrixDescriptor{
-		Expression:  r.ReadStr("Expression", ""),
-		DisplayText: r.ReadStr("DisplayText", ""),
-		Sort:        r.ReadStr("Sort", ""),
-	}
-	for {
-		ct, ok := r.NextChild()
-		if !ok {
-			break
-		}
-		if ct == "Descriptor" {
-			child := readAdvDescriptor(r)
-			d.Children = append(d.Children, child)
-		} else {
-			drainAdvChildren(r)
-		}
-		if r.FinishChild() != nil { break }
-	}
+	d := &AdvMatrixDescriptor{}
+	_ = d.Deserialize(r)
+	d.Children = readAdvDescriptors(r, d)
 	return d
 }

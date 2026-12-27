@@ -156,7 +156,7 @@ type savedComponentState struct {
 }
 
 // NewReportComponentBase creates a ReportComponentBase with defaults:
-// exportable=true, PrintOn=PrintOnAllPages, solid transparent fill,
+// exportable=true, PrintOn=PrintOnAllPages, ShiftMode=ShiftAlways, solid transparent fill,
 // evenStylePriority=StylePriorityUseFill.
 // Matches C# ReportComponentBase constructor defaults.
 func NewReportComponentBase() *ReportComponentBase {
@@ -165,10 +165,27 @@ func NewReportComponentBase() *ReportComponentBase {
 		border:            *style.NewBorder(),
 		exportable:        true,
 		printOn:           PrintOnAllPages,
+		shiftMode:         ShiftAlways,
 		fill:              style.NewSolidFill(style.ColorTransparent), // C# default: Color.Transparent
 		evenStylePriority: StylePriorityUseFill,                       // C# default: StylePriority.UseFill
 	}
+	rc.SetTypeDefaults()
 	return rc
+}
+
+// SetTypeDefaults takes the current size, border, CanGrow, CanShrink and
+// ShiftMode as the defaults of the object's type. Values equal to a default
+// are not saved, and a missing attribute loads as the default. A constructor
+// calls it after it changed one of these properties.
+func (rc *ReportComponentBase) SetTypeDefaults() {
+	rc.defaults = typeDefaults{
+		width: rc.width, height: rc.height,
+		canGrow: rc.canGrow, canShrink: rc.canShrink,
+		shiftMode: rc.shiftMode,
+	}
+	if !rc.border.Equals(style.NewBorder()) {
+		rc.defaults.border = rc.border.Clone()
+	}
 }
 
 // --- Border ---
@@ -224,15 +241,7 @@ func (rc *ReportComponentBase) ApplyStyle(entry *style.StyleEntry) {
 	if entry.ApplyBorder || entry.BorderColorChanged {
 		if entry.Border.Lines[0] != nil {
 			// Full Border override from FRX-deserialized style.
-			cloned := *style.NewBorder()
-			for i := range entry.Border.Lines {
-				if entry.Border.Lines[i] != nil {
-					*cloned.Lines[i] = *entry.Border.Lines[i]
-				}
-			}
-			cloned.VisibleLines = entry.Border.VisibleLines
-			cloned.Shadow = entry.Border.Shadow
-			rc.border = cloned
+			rc.border = *entry.Border.Clone()
 		} else {
 			// Legacy colour-only override (border colour without line config).
 			b := rc.border
@@ -471,7 +480,7 @@ func (rc *ReportComponentBase) Serialize(w Writer) error {
 		return err
 	}
 	// Border and Fill — delta against FRX defaults.
-	serializeBorder(w, &rc.border)
+	serializeBorder(w, &rc.border, rc.defaults.border)
 	serializeFill(w, rc.fill)
 	if !rc.exportable {
 		w.WriteBool("Exportable", false)
@@ -479,20 +488,20 @@ func (rc *ReportComponentBase) Serialize(w Writer) error {
 	if rc.exportableExpression != "" {
 		w.WriteStr("ExportableExpression", rc.exportableExpression)
 	}
-	if rc.canGrow {
-		w.WriteBool("CanGrow", true)
+	if rc.canGrow != rc.defaults.canGrow {
+		w.WriteBool("CanGrow", rc.canGrow)
 	}
-	if rc.canShrink {
-		w.WriteBool("CanShrink", true)
+	if rc.canShrink != rc.defaults.canShrink {
+		w.WriteBool("CanShrink", rc.canShrink)
 	}
 	if rc.growToBottom {
 		w.WriteBool("GrowToBottom", true)
 	}
-	if rc.shiftMode != ShiftNever {
-		w.WriteInt("ShiftMode", int(rc.shiftMode))
+	if rc.shiftMode != rc.defaults.shiftMode {
+		w.WriteStr("ShiftMode", FormatEnum(int(rc.shiftMode), shiftModeValues))
 	}
 	if rc.printOn != PrintOnAllPages {
-		w.WriteInt("PrintOn", int(rc.printOn))
+		w.WriteStr("PrintOn", FormatEnum(int(rc.printOn), printOnValues))
 	}
 	if rc.pageBreak {
 		w.WriteBool("PageBreak", true)
@@ -504,13 +513,16 @@ func (rc *ReportComponentBase) Serialize(w Writer) error {
 		w.WriteStr("EvenStyle", rc.evenStyleName)
 	}
 	if rc.evenStylePriority != StylePriorityUseFill {
-		w.WriteInt("EvenStylePriority", int(rc.evenStylePriority))
+		w.WriteStr("EvenStylePriority", FormatEnum(int(rc.evenStylePriority), stylePriorityValues))
 	}
 	if rc.hoverStyleName != "" {
 		w.WriteStr("HoverStyle", rc.hoverStyleName)
 	}
 	if rc.bookmark != "" {
 		w.WriteStr("Bookmark", rc.bookmark)
+	}
+	if rc.BeforePrintEventName != "" {
+		w.WriteStr("BeforePrintEvent", rc.BeforePrintEventName)
 	}
 	if h := rc.hyperlink; h != nil {
 		if h.Kind != "" {
@@ -558,15 +570,18 @@ func (rc *ReportComponentBase) Deserialize(r Reader) error {
 	rc.fill = deserializeFill(r, rc.fill)
 	rc.exportable = r.ReadBool("Exportable", true)
 	rc.exportableExpression = r.ReadStr("ExportableExpression", "")
-	rc.canGrow = r.ReadBool("CanGrow", false)
-	rc.canShrink = r.ReadBool("CanShrink", false)
+	rc.canGrow = r.ReadBool("CanGrow", rc.defaults.canGrow)
+	rc.canShrink = r.ReadBool("CanShrink", rc.defaults.canShrink)
 	rc.growToBottom = r.ReadBool("GrowToBottom", false)
-	rc.shiftMode = ShiftMode(r.ReadInt("ShiftMode", int(ShiftNever)))
-	rc.printOn = PrintOn(r.ReadInt("PrintOn", int(PrintOnAllPages)))
+	rc.shiftMode = ShiftMode(ReadEnum(r, "ShiftMode", int(rc.defaults.shiftMode), shiftModeValues))
+	rc.printOn = PrintOn(ReadEnum(r, "PrintOn", int(PrintOnAllPages), printOnValues))
+	if rc.printOn == printOnAll {
+		rc.printOn = PrintOnAllPages
+	}
 	rc.pageBreak = r.ReadBool("PageBreak", false)
 	rc.styleName = r.ReadStr("Style", "")
 	rc.evenStyleName = r.ReadStr("EvenStyle", "")
-	rc.evenStylePriority = StylePriority(r.ReadInt("EvenStylePriority", int(StylePriorityUseFill)))
+	rc.evenStylePriority = StylePriority(ReadEnum(r, "EvenStylePriority", int(StylePriorityUseFill), stylePriorityValues))
 	rc.hoverStyleName = r.ReadStr("HoverStyle", "")
 	rc.bookmark = r.ReadStr("Bookmark", "")
 	rc.BeforePrintEventName = r.ReadStr("BeforePrintEvent", "")

@@ -134,6 +134,7 @@ type TextObjectBase struct {
 	allowExpressions bool   // default true
 	brackets         string // default "[,]"
 	padding          Padding
+	defaultPadding   Padding // not saved; TableCell has its own default
 	hideZeros        bool
 	hideValue        string
 	nullValue        string
@@ -153,9 +154,16 @@ func NewTextObjectBase() *TextObjectBase {
 		BreakableComponent: *report.NewBreakableComponent(),
 		allowExpressions:   true,
 		brackets:           "[,]",
-		padding:            Padding{Left: 2, Top: 0, Right: 2, Bottom: 0},
 	}
+	t.SetDefaultPadding(Padding{Left: 2, Right: 2})
 	return t
+}
+
+// SetDefaultPadding sets the padding and makes it the default of the object's
+// type, which is not saved.
+func (t *TextObjectBase) SetDefaultPadding(p Padding) {
+	t.padding = p
+	t.defaultPadding = p
 }
 
 // --- Text ---
@@ -245,6 +253,14 @@ func (t *TextObjectBase) SetFormat(f format.Format) { t.format = f }
 
 // Serialize writes TextObjectBase properties that differ from defaults.
 func (t *TextObjectBase) Serialize(w report.Writer) error {
+	if err := t.serializeWithoutFormat(w); err != nil {
+		return err
+	}
+	serializeTextFormat(w, t.format)
+	return nil
+}
+
+func (t *TextObjectBase) serializeWithoutFormat(w report.Writer) error {
 	if err := t.BreakableComponent.Serialize(w); err != nil {
 		return err
 	}
@@ -257,7 +273,7 @@ func (t *TextObjectBase) Serialize(w report.Writer) error {
 	if t.brackets != "[,]" {
 		w.WriteStr("Brackets", t.brackets)
 	}
-	if t.padding != (Padding{}) {
+	if t.padding != t.defaultPadding {
 		w.WriteStr("Padding", paddingToStr(t.padding))
 	}
 	if t.hideZeros {
@@ -277,9 +293,6 @@ func (t *TextObjectBase) Serialize(w report.Writer) error {
 	}
 	if t.editable {
 		w.WriteBool("Editable", true)
-	}
-	if t.format != nil {
-		serializeTextFormat(w, t.format)
 	}
 	return nil
 }
@@ -307,10 +320,10 @@ func (t *TextObjectBase) Deserialize(r report.Reader) error {
 	return nil
 }
 
-// paddingToStr serializes a Padding as "L,T,R,B".
+// paddingToStr serializes a Padding as "L, T, R, B".
 func paddingToStr(p Padding) string {
-	return report.FormatFloat(p.Left) + "," + report.FormatFloat(p.Top) + "," +
-		report.FormatFloat(p.Right) + "," + report.FormatFloat(p.Bottom)
+	return report.FormatFloat(p.Left) + ", " + report.FormatFloat(p.Top) + ", " +
+		report.FormatFloat(p.Right) + ", " + report.FormatFloat(p.Bottom)
 }
 
 // strToPadding parses "L,T,R,B".
@@ -1002,8 +1015,13 @@ func (t *TextObject) DeserializeChild(childType string, r report.Reader) bool {
 
 // Serialize writes TextObject properties that differ from defaults.
 func (t *TextObject) Serialize(w report.Writer) error {
-	if err := t.TextObjectBase.Serialize(w); err != nil {
+	if err := t.serializeWithoutFormat(w); err != nil {
 		return err
+	}
+	// C# ref: TextObjectBase.Serialize. The <Formats> element follows the attributes.
+	multiFormat := t.formats != nil && t.formats.Count() > 1
+	if !multiFormat {
+		serializeTextFormat(w, t.format)
 	}
 	if t.horzAlign != HorzAlignLeft {
 		w.WriteStr("HorzAlign", formatHorzAlign(t.horzAlign))
@@ -1023,9 +1041,9 @@ func (t *TextObject) Serialize(w report.Writer) error {
 	if t.underlines {
 		w.WriteBool("Underlines", true)
 	}
-	if !style.FontEqual(t.font, style.DefaultFont()) {
-		w.WriteStr("Font", style.FontToStr(t.font))
-	}
+	// C# always writes the font, the default one depends on the system.
+	w.WriteStr("Font", style.FontToStr(t.font))
+	report.SerializeFillDefault(w, "TextFill", &style.SolidFill{Color: t.textColor}, style.ColorBlack)
 	if t.fontWidthRatio != 1.0 {
 		w.WriteFloat("FontWidthRatio", t.fontWidthRatio)
 	}
@@ -1092,17 +1110,27 @@ func (t *TextObject) Serialize(w report.Writer) error {
 		w.WriteBool("AutoWidth", true)
 	}
 	// TextOutline
-	if t.textOutline.Enabled {
-		w.WriteBool("TextOutline.Enabled", true)
-		w.WriteStr("TextOutline.Color", utils.FormatColor(t.textOutline.Color))
-		if t.textOutline.Width != 1 {
+	if t.textOutline != (style.TextOutline{}) {
+		def := style.DefaultTextOutline()
+		if t.textOutline.Enabled {
+			w.WriteBool("TextOutline.Enabled", true)
+		}
+		if t.textOutline.Color != def.Color {
+			w.WriteStr("TextOutline.Color", utils.FormatColor(t.textOutline.Color))
+		}
+		if t.textOutline.Width != def.Width {
 			w.WriteFloat("TextOutline.Width", t.textOutline.Width)
 		}
 		if t.textOutline.DashStyle != 0 {
-			w.WriteInt("TextOutline.DashStyle", t.textOutline.DashStyle)
+			w.WriteStr("TextOutline.Style", report.FormatEnum(t.textOutline.DashStyle, dashStyleValues))
 		}
 		if t.textOutline.DrawBehind {
 			w.WriteBool("TextOutline.DrawBehind", true)
+		}
+	}
+	if multiFormat {
+		if err := w.WriteObjectNamed("Formats", (*formatCollectionSerializer)(t.formats)); err != nil {
+			return err
 		}
 	}
 	if len(t.highlights) > 0 {
@@ -1175,10 +1203,14 @@ func (t *TextObject) Deserialize(r report.Reader) error {
 		t.textOutline.Color = style.DefaultTextOutline().Color
 	}
 	t.textOutline.Width = r.ReadFloat("TextOutline.Width", 1)
-	t.textOutline.DashStyle = r.ReadInt("TextOutline.DashStyle", 0)
+	// Older versions of this library wrote the number as TextOutline.DashStyle.
+	t.textOutline.DashStyle = report.ReadEnum(r, "TextOutline.Style", r.ReadInt("TextOutline.DashStyle", 0), dashStyleValues)
 	t.textOutline.DrawBehind = r.ReadBool("TextOutline.DrawBehind", false)
 	return nil
 }
+
+// dashStyleValues lists System.Drawing.Drawing2D.DashStyle.
+var dashStyleValues = report.EnumNames("Solid", "Dash", "Dot", "DashDot", "DashDotDot", "Custom")
 
 // conditionCollection is an internal helper that implements report.Serializable
 // for the HighlightCondition slice, matching the C# ConditionCollection which
@@ -1216,9 +1248,8 @@ func (h *highlightConditionSerializable) Serialize(w report.Writer) error {
 	}
 	// Border attributes (written before Apply flags to match C# StyleBase.Serialize order).
 	// C# ref: StyleBase.Serialize calls Border.Serialize(writer, "Border", c.Border).
-	if h.c.ApplyBorder {
-		report.SerializeBorderFrom(w, &h.c.Border)
-	}
+	// The Apply flags control the use of the values, not whether they are saved.
+	report.SerializeBorderFrom(w, &h.c.Border)
 	if h.c.ApplyBorder != def.ApplyBorder {
 		w.WriteBool("ApplyBorder", h.c.ApplyBorder)
 	}
@@ -1231,13 +1262,9 @@ func (h *highlightConditionSerializable) Serialize(w report.Writer) error {
 	if h.c.ApplyTextFill != def.ApplyTextFill {
 		w.WriteBool("ApplyTextFill", h.c.ApplyTextFill)
 	}
-	if h.c.ApplyFill && h.c.Fill != nil {
-		report.SerializeFill(w, "Fill", h.c.Fill)
-	}
-	if h.c.ApplyTextFill {
-		w.WriteStr("TextFill.Color", utils.FormatColor(h.c.TextFillColor))
-	}
-	if h.c.ApplyFont {
+	report.SerializeFill(w, "Fill", h.c.Fill)
+	report.SerializeFillDefault(w, "TextFill", &style.SolidFill{Color: h.c.TextFillColor}, def.TextFillColor)
+	if h.c.Font.Name != "" {
 		w.WriteStr("Font", style.FontToStr(h.c.Font))
 	}
 	return nil

@@ -702,7 +702,7 @@ Available formats:
 | `format.DateFormat` | `Format` — a Go layout (`"2006-01-02"`) **or** a .NET pattern (`"d"`, `"dd/MM/yyyy"`) |
 | `format.TimeFormat` | `Format` — a Go layout (`"15:04:05"`) **or** a .NET pattern (`"t"`, `"HH:mm"`) |
 | `format.BooleanFormat` | `TrueText`, `FalseText` |
-| `format.CustomFormat` | `Format` — a **Go `fmt` verb** such as `"%.2f"`, not a .NET pattern |
+| `format.CustomFormat` | `Format` — a .NET pattern (`"#,##0.00"`, `"0.0%"`, `"N2"`, `"dd/MM/yyyy"`), or a Go `fmt` verb when it starts with `%` (`"%.2f"`) |
 | `format.GeneralFormat` | default `fmt`-style rendering |
 
 The `Format(...)` expression function does the same job inline:

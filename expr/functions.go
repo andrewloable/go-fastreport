@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/andrewloable/go-fastreport/format"
 )
 
 // BuiltinFunctions returns a map of built-in function implementations for
@@ -12,7 +14,7 @@ import (
 // Available functions:
 //
 //	IIF(condition, trueVal, falseVal) – conditional expression
-//	Format(value, fmt)               – string formatting
+//	Format(value, pattern)           – format.NetFormat: "0.00", "N2", "%.2f"
 //	DateDiff(date1, date2, unit)     – date difference (unit: "days","hours","minutes","seconds")
 //	Str(value)                       – convert to string
 //	Int(value)                       – convert to int
@@ -26,7 +28,7 @@ import (
 func BuiltinFunctions() map[string]any {
 	return map[string]any{
 		"IIF":       iif,
-		"Format":    formatValue,
+		"Format":    format.NetFormat,
 		"DateDiff":  dateDiff,
 		"Str":       str,
 		"Int":       toInt,
@@ -44,20 +46,6 @@ func iif(condition bool, trueVal, falseVal any) any {
 		return trueVal
 	}
 	return falseVal
-}
-
-// formatValue formats a value using a format string: Format(value, "0.00").
-// The format string follows Go's fmt.Sprintf conventions (e.g. "%v", "%.2f").
-// For convenience, if the format string does not start with "%", it is treated
-// as a numeric format pattern and "%" is prepended automatically.
-func formatValue(value any, format string) string {
-	if len(format) == 0 {
-		return fmt.Sprintf("%v", value)
-	}
-	if format[0] != '%' {
-		format = "%" + format
-	}
-	return fmt.Sprintf(format, value)
 }
 
 // dateDiff returns the difference between two time.Time values in the given unit.

@@ -13,7 +13,9 @@ import (
 const fpxMagic = "FPX1"
 
 // ── gob-encodable mirror structs ─────────────────────────────────────────────
-// These are separate from the runtime structs to allow safe schema evolution.
+// These are separate from the runtime structs to allow safe schema evolution:
+// gob zero-fills fields that an older file does not have, so fields may be added
+// but not renamed or retyped. TestFPX_KeepsAllFields finds a forgotten field.
 
 type fpxFile struct {
 	Magic     string
@@ -34,6 +36,7 @@ type fpxPage struct {
 	Height    float32
 	Bands     []fpxBand
 	Watermark *fpxWatermark
+	Landscape bool
 }
 
 type fpxBand struct {
@@ -42,12 +45,24 @@ type fpxBand struct {
 	Top     float32
 	Height  float32
 	Objects []fpxObject
+
+	Left              float32
+	Width             float32
+	FillColor         color.RGBA
+	Border            fpxBorder
+	NotExportable     bool
+	FixedHeaderHeight float32
+	BackgroundHeight  float32
+	BackgroundCSS     string
+	NoBackground      bool
 }
 
 type fpxBorderLine struct {
 	Color color.RGBA
 	Style int
 	Width float32
+	// Missing marks a nil line. False in older files, which did not store it.
+	Missing bool
 }
 
 type fpxBorder struct {
@@ -90,6 +105,39 @@ type fpxObject struct {
 	BarcodeModules [][]bool
 	HyperlinkKind  int
 	HyperlinkValue string
+
+	Angle                    int
+	LineStartCap             LineCap
+	LineEndCap               LineCap
+	PolyFill                 style.Fill
+	HyperlinkTarget          string
+	Bookmark                 string
+	TextRenderType           int
+	PaddingLeft              float32
+	PaddingTop               float32
+	PaddingRight             float32
+	PaddingBottom            float32
+	Trimming                 int
+	ParagraphOffset          float32
+	ParagraphFirstLineIndent float32
+	ParagraphLineSpacing     float32
+	ParagraphLineSpacingType int
+	LineHeight               float32
+	ForceJustify             bool
+	RTL                      bool
+	Clip                     bool
+	MergeMode                MergeMode
+	BackgroundCSS            string
+	PictureSizeMode          int
+	PictureAngle             int
+	PictureTransparency      float32
+	PictureTile              bool
+	PictureGrayscale         bool
+	PictureTransparentColor  color.RGBA
+	PictureShapeKind         int
+	PictureImageAlign        int
+	NotExportable            bool
+	IgnoreForRowSnap         bool
 }
 
 type fpxBookmark struct {
@@ -116,6 +164,17 @@ type fpxWatermark struct {
 	ImageSize         int
 	ImageTransparency float32
 	ShowImageOnTop    bool
+}
+
+func init() {
+	// Concrete types of fpxObject.PolyFill. Their package path is part of the file
+	// format.
+	gob.Register(&style.SolidFill{})
+	gob.Register(&style.LinearGradientFill{})
+	gob.Register(&style.GlassFill{})
+	gob.Register(&style.HatchFill{})
+	gob.Register(&style.PathGradientFill{})
+	gob.Register(&style.TextureFill{})
 }
 
 // ── Save ──────────────────────────────────────────────────────────────────────
@@ -162,6 +221,8 @@ func encodePages(pages []*PreparedPage) []fpxPage {
 			Width:  pg.Width,
 			Height: pg.Height,
 			Bands:  encodeBands(pg.Bands),
+
+			Landscape: pg.Landscape,
 		}
 		if pg.Watermark != nil {
 			wm := encodeWatermark(pg.Watermark)
@@ -180,6 +241,16 @@ func encodeBands(bands []*PreparedBand) []fpxBand {
 			Top:     b.Top,
 			Height:  b.Height,
 			Objects: encodeObjects(b.Objects),
+
+			Left:              b.Left,
+			Width:             b.Width,
+			FillColor:         b.FillColor,
+			Border:            encodeBorder(b.Border),
+			NotExportable:     b.NotExportable,
+			FixedHeaderHeight: b.FixedHeaderHeight,
+			BackgroundHeight:  b.BackgroundHeight,
+			BackgroundCSS:     b.BackgroundCSS,
+			NoBackground:      b.NoBackground,
 		}
 	}
 	return out
@@ -193,7 +264,9 @@ func encodeBorder(b style.Border) fpxBorder {
 		ShadowWidth:  b.ShadowWidth,
 	}
 	for i, bl := range b.Lines {
-		if bl != nil {
+		if bl == nil {
+			out.Lines[i].Missing = true
+		} else {
 			out.Lines[i] = fpxBorderLine{Color: bl.Color, Style: int(bl.Style), Width: bl.Width}
 		}
 	}
@@ -207,9 +280,20 @@ func decodeBorder(f fpxBorder) style.Border {
 	b.ShadowColor = f.ShadowColor
 	b.ShadowWidth = f.ShadowWidth
 	for i, fl := range f.Lines {
-		b.Lines[i] = &style.BorderLine{Color: fl.Color, Style: style.LineStyle(fl.Style), Width: fl.Width}
+		if !fl.Missing {
+			b.Lines[i] = &style.BorderLine{Color: fl.Color, Style: style.LineStyle(fl.Style), Width: fl.Width}
+		}
 	}
 	return b
+}
+
+// encodeFill returns f in a form that gob can write: a type without fields is an
+// error there, so NoneFill becomes a transparent solid fill.
+func encodeFill(f style.Fill) style.Fill {
+	if _, ok := f.(*style.NoneFill); ok {
+		return &style.SolidFill{}
+	}
+	return f
 }
 
 func encodeObjects(objs []PreparedObject) []fpxObject {
@@ -252,6 +336,39 @@ func encodeObjects(objs []PreparedObject) []fpxObject {
 			BarcodeModules: mods,
 			HyperlinkKind:  o.HyperlinkKind,
 			HyperlinkValue: o.HyperlinkValue,
+
+			Angle:                    o.Angle,
+			LineStartCap:             o.LineStartCap,
+			LineEndCap:               o.LineEndCap,
+			PolyFill:                 encodeFill(o.PolyFill),
+			HyperlinkTarget:          o.HyperlinkTarget,
+			Bookmark:                 o.Bookmark,
+			TextRenderType:           o.TextRenderType,
+			PaddingLeft:              o.PaddingLeft,
+			PaddingTop:               o.PaddingTop,
+			PaddingRight:             o.PaddingRight,
+			PaddingBottom:            o.PaddingBottom,
+			Trimming:                 o.Trimming,
+			ParagraphOffset:          o.ParagraphOffset,
+			ParagraphFirstLineIndent: o.ParagraphFirstLineIndent,
+			ParagraphLineSpacing:     o.ParagraphLineSpacing,
+			ParagraphLineSpacingType: o.ParagraphLineSpacingType,
+			LineHeight:               o.LineHeight,
+			ForceJustify:             o.ForceJustify,
+			RTL:                      o.RTL,
+			Clip:                     o.Clip,
+			MergeMode:                o.MergeMode,
+			BackgroundCSS:            o.BackgroundCSS,
+			PictureSizeMode:          o.PictureSizeMode,
+			PictureAngle:             o.PictureAngle,
+			PictureTransparency:      o.PictureTransparency,
+			PictureTile:              o.PictureTile,
+			PictureGrayscale:         o.PictureGrayscale,
+			PictureTransparentColor:  o.PictureTransparentColor,
+			PictureShapeKind:         o.PictureShapeKind,
+			PictureImageAlign:        o.PictureImageAlign,
+			NotExportable:            o.NotExportable,
+			IgnoreForRowSnap:         o.IgnoreForRowSnap,
 		}
 	}
 	return out
@@ -346,6 +463,8 @@ func decodePages(src []fpxPage, pp *PreparedPages) {
 			Width:  fp.Width,
 			Height: fp.Height,
 			Bands:  decodeBands(fp.Bands),
+
+			Landscape: fp.Landscape,
 		}
 		if fp.Watermark != nil {
 			wm := decodeWatermark(fp.Watermark)
@@ -367,6 +486,16 @@ func decodeBands(src []fpxBand) []*PreparedBand {
 			Top:     fb.Top,
 			Height:  fb.Height,
 			Objects: decodeObjects(fb.Objects),
+
+			Left:              fb.Left,
+			Width:             fb.Width,
+			FillColor:         fb.FillColor,
+			Border:            decodeBorder(fb.Border),
+			NotExportable:     fb.NotExportable,
+			FixedHeaderHeight: fb.FixedHeaderHeight,
+			BackgroundHeight:  fb.BackgroundHeight,
+			BackgroundCSS:     fb.BackgroundCSS,
+			NoBackground:      fb.NoBackground,
 		}
 	}
 	return out
@@ -411,6 +540,39 @@ func decodeObjects(src []fpxObject) []PreparedObject {
 			BarcodeModules: cloneBoolMatrix(fo.BarcodeModules),
 			HyperlinkKind:  fo.HyperlinkKind,
 			HyperlinkValue: fo.HyperlinkValue,
+
+			Angle:                    fo.Angle,
+			LineStartCap:             fo.LineStartCap,
+			LineEndCap:               fo.LineEndCap,
+			PolyFill:                 fo.PolyFill,
+			HyperlinkTarget:          fo.HyperlinkTarget,
+			Bookmark:                 fo.Bookmark,
+			TextRenderType:           fo.TextRenderType,
+			PaddingLeft:              fo.PaddingLeft,
+			PaddingTop:               fo.PaddingTop,
+			PaddingRight:             fo.PaddingRight,
+			PaddingBottom:            fo.PaddingBottom,
+			Trimming:                 fo.Trimming,
+			ParagraphOffset:          fo.ParagraphOffset,
+			ParagraphFirstLineIndent: fo.ParagraphFirstLineIndent,
+			ParagraphLineSpacing:     fo.ParagraphLineSpacing,
+			ParagraphLineSpacingType: fo.ParagraphLineSpacingType,
+			LineHeight:               fo.LineHeight,
+			ForceJustify:             fo.ForceJustify,
+			RTL:                      fo.RTL,
+			Clip:                     fo.Clip,
+			MergeMode:                fo.MergeMode,
+			BackgroundCSS:            fo.BackgroundCSS,
+			PictureSizeMode:          fo.PictureSizeMode,
+			PictureAngle:             fo.PictureAngle,
+			PictureTransparency:      fo.PictureTransparency,
+			PictureTile:              fo.PictureTile,
+			PictureGrayscale:         fo.PictureGrayscale,
+			PictureTransparentColor:  fo.PictureTransparentColor,
+			PictureShapeKind:         fo.PictureShapeKind,
+			PictureImageAlign:        fo.PictureImageAlign,
+			NotExportable:            fo.NotExportable,
+			IgnoreForRowSnap:         fo.IgnoreForRowSnap,
 		}
 	}
 	return out

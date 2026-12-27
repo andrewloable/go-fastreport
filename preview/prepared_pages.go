@@ -476,7 +476,7 @@ type PreparedObject struct {
 	// When non-empty, image exporters use this instead of Points for accurate bezier rendering.
 	PathPoints [][3]float32
 	// PolyFill is the full fill style for ObjectTypePolygon (gradient, hatch, etc.).
-	// nil means use FillColor. Not persisted in FPX (in-memory only).
+	// nil means use FillColor.
 	PolyFill style.Fill
 
 	// ── Style fields ────────────────────────────────────────────────────────

@@ -129,11 +129,12 @@ func TestImageExport_Scale(t *testing.T) {
 	}
 }
 
-// ── multi-page (sequential PNG output) ───────────────────────────────────────
+// ── multi-page (combined output) ─────────────────────────────────────────────
 
 func TestImageExport_MultiPage_NonEmpty(t *testing.T) {
 	pp := twoPageReport()
 	exp := imgexport.NewExporter()
+	exp.SeparateFiles = false
 
 	var buf bytes.Buffer
 	if err := exp.Export(pp, &buf); err != nil {

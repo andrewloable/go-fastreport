@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
+	"github.com/andrewloable/go-fastreport/utils"
 )
 
 const (
@@ -137,7 +139,8 @@ func (e *Exporter) Finish() error {
 	// Font table.
 	doc.WriteString(`{\fonttbl`)
 	for i, name := range e.fonts {
-		doc.WriteString(fmt.Sprintf(`{\f%d %s;}`, i, name))
+		// A semicolon ends the name and cannot be escaped.
+		doc.WriteString(fmt.Sprintf(`{\f%d %s;}`, i, rtfEscape(strings.ReplaceAll(name, ";", ""))))
 	}
 	doc.WriteString("}\n")
 
@@ -226,18 +229,19 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, absTop float32) 
 	var text string
 	switch obj.Kind {
 	case preview.ObjectTypeRTF:
-		// Strip RTF markup and use plain text.
-		text = rtfStripControlWords(obj.Text)
+		// Strip RTF markup and use plain text. The frame ends the last paragraph.
+		text = rtfEscape(strings.TrimSuffix(utils.StripRTF(obj.Text), "\n"))
 	default:
 		text = rtfEscape(obj.Text)
 	}
 
 	// Emit the text frame as an absolutely-positioned paragraph.
+	// \phpg\pvpg make positions count from the page edge, not from the margins;
 	// \absxN\absyN position the frame; \abswN\abshN set the frame size.
 	// \dxfrtext sets internal padding (0 = none).
 	e.sb.WriteString(fmt.Sprintf(
 		`{\pard\plain%s\f%d\fs%d\cf%d%s`+
-			`\absw%d\absh%d\absx%d\absy%d\dxfrtext0 %s\par}`+"\n",
+			`\absw%d\absh%d\phpg\pvpg\absx%d\absy%d\dxfrtext0 %s\par}`+"\n",
 		align, fontIdx, fs, colorIdx, fontFlags.String(),
 		w, h, x, y,
 		text,
@@ -290,72 +294,15 @@ func rtfEscape(s string) string {
 		case r == '\r':
 			// skip bare CR
 		case r > 127:
-			// Encode as RTF Unicode escape: \uN? where N is the signed UTF-16 code unit.
-			// The ? is the fallback ASCII character displayed by RTF readers that do not
+			// Encode as RTF Unicode escape: \uN? where N is a signed UTF-16 code unit.
+			// Characters above U+FFFF take two of them. The ? is the fallback ASCII character displayed by RTF readers that do not
 			// support Unicode (we use '?' as a safe placeholder).
-			n := int16(r) //nolint:gosec // intentional signed cast for RTF \uN format
-			b.WriteString(fmt.Sprintf(`\u%d?`, n))
+			for _, unit := range utf16.Encode([]rune{r}) {
+				fmt.Fprintf(&b, `\u%d?`, int16(unit)) //nolint:gosec // intentional signed cast for RTF \uN format
+			}
 		default:
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
-}
-
-// rtfStripControlWords removes RTF control sequences from an RTF string,
-// returning the best-effort plain text content.
-func rtfStripControlWords(s string) string {
-	var b strings.Builder
-	i := 0
-	for i < len(s) {
-		ch := s[i]
-		switch {
-		case ch == '{' || ch == '}':
-			i++
-		case ch == '\\':
-			i++
-			if i >= len(s) {
-				break
-			}
-			next := s[i]
-			if next == '\\' || next == '{' || next == '}' {
-				b.WriteByte(next)
-				i++
-			} else if next == '\'' {
-				// Hex-encoded byte: \'XX
-				i++
-				if i+2 <= len(s) {
-					var v byte
-					fmt.Sscanf(s[i:i+2], "%02x", &v)
-					if v > 0 {
-						b.WriteByte(v)
-					}
-					i += 2
-				}
-			} else if next == '\n' || next == '\r' {
-				i++
-			} else {
-				// Skip control word / control symbol.
-				for i < len(s) && (isAlpha(s[i]) || s[i] == '-') {
-					i++
-				}
-				// Optional numeric parameter.
-				for i < len(s) && (s[i] >= '0' && s[i] <= '9') {
-					i++
-				}
-				// Optional trailing space (delimiter).
-				if i < len(s) && s[i] == ' ' {
-					i++
-				}
-			}
-		default:
-			b.WriteByte(ch)
-			i++
-		}
-	}
-	return rtfEscape(b.String())
-}
-
-func isAlpha(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }

@@ -763,11 +763,28 @@ err := exp.Export(r.PreparedPages(), w)   // w is any io.Writer
 |---------|-------------|-----------------|
 | `export/html` | `html.NewExporter()` | `Title`, `EmbedCSS`, `InlineStyles`, `SanitizeHTML`, `Layers`, `Scale`, `Mode` (single file / multi-page / navigator), `OutputDir`, `BaseName` |
 | `export/pdf` | `pdf.NewExporter()` | `Title`, `Author`, `Subject`, `Keywords`, `UseCMYK`, `ImageDpi`, `JpegQuality`, `AddFont` |
-| `export/image` | `image.NewExporter()` | `Format` (PNG/JPEG/GIF/BMP/TIFF), `ResolutionX/Y`, `Scale`, `SeparateFiles`, `MultiFrameTiff`, `BackgroundColor` |
+| `export/image` | `image.NewExporter()` | `Format` (PNG/JPEG/GIF/BMP/TIFF), `ResolutionX/Y`, `Scale`, `SeparateFiles`, `PageWriter`, `MultiFrameTiff`, `BackgroundColor` |
 | `export/xlsx` | `xlsx.NewExporter()` | `SheetName` |
-| `export/csv` | `csv.NewExporter()` | `Separator`, `Quote`, `HeaderRow` |
+| `export/csv` | `csv.NewExporter()` | `Separator`, `HeaderRow`, `EscapeFormulas` (against formulas in cells opened with Excel) |
 | `export/rtf` | `rtf.NewExporter()` | WYSIWYG text frames in twips |
 | `export/svg` | `svg.NewExporter()` | `Title`, `EmbedFonts` |
+
+The image exporter makes one image per page. To export several pages, give each
+page its own file with `PageWriter`, or set `SeparateFiles = false` to combine
+the pages into one tall image. With neither, exporting more than one page returns
+an error (earlier versions wrote the images one after the other into `w`):
+
+```go
+exp := image.NewExporter()
+exp.Format = image.ImageFormatPNG
+exp.PageWriter = func(page int) (io.WriteCloser, error) {
+	return os.Create(fmt.Sprintf("report-%d.png", page))
+}
+err := exp.Export(r.PreparedPages(), nil)
+```
+
+The image handlers of the `web` package return one PNG with all selected pages
+combined; `?pages=2` selects a single page.
 
 The HTML exporter writes HTML objects, text objects with HTML tags and SVG
 objects unchanged, as FastReport .NET does. When such texts can contain data you

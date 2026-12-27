@@ -307,6 +307,8 @@ if err := exp.Export(preparedPages, outputWriter); err != nil { ... }
 import "github.com/andrewloable/go-fastreport/export/image"
 
 exp := image.NewExporter()
+exp.Format = image.ImageFormatPNG
+exp.SeparateFiles = false // all pages in one image; set PageWriter for one file per page
 exp.Scale = 2.0 // 2× for high-DPI
 if err := exp.Export(preparedPages, outputWriter); err != nil { ... }
 ```

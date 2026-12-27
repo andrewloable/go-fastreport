@@ -388,7 +388,7 @@ func TestRunReportPage_Aborted(t *testing.T) {
 	r.AddPage(pg)
 	e := New(r)
 	// Abort before run — runBands will break immediately.
-	e.aborted = true
+	e.aborted.Store(true)
 	// Use Run directly; it will call runBands which breaks immediately.
 	// We need preparedPages for startPage, so init it.
 	if err := e.Run(DefaultRunOptions()); err != nil {

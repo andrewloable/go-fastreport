@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewloable/go-fastreport/band"
@@ -107,8 +108,9 @@ type ReportEngine struct {
 	// startReportFired tracks whether the OnStartReport event has already been fired.
 	startReportFired bool
 
-	// aborted is set to true if the run is cancelled.
-	aborted bool
+	// aborted is set by Abort and fail. It is atomic because Abort may be
+	// called from another goroutine.
+	aborted atomic.Bool
 
 	// runErr is the first error raised where it cannot be returned (see fail).
 	runErr error
@@ -322,15 +324,18 @@ func (e *ReportEngine) HierarchyRowNo() string { return e.hierarchyRowNo }
 // Date returns the date/time snapshot captured at the start of the run.
 func (e *ReportEngine) Date() time.Time { return e.date }
 
-// Aborted returns true if the run has been cancelled.
-func (e *ReportEngine) Aborted() bool { return e.aborted }
+// Aborted returns true if the run was stopped by Abort, Report.Abort or a failure.
+func (e *ReportEngine) Aborted() bool {
+	return e.aborted.Load() || e.report != nil && e.report.Aborted()
+}
 
-// Abort signals the engine to stop processing after the current band.
-func (e *ReportEngine) Abort() { e.aborted = true }
+// Abort signals the engine to stop processing after the current band. It may
+// be called from another goroutine.
+func (e *ReportEngine) Abort() { e.aborted.Store(true) }
 
 // cancelled reports whether the run was aborted, failed, or lost its context.
 func (e *ReportEngine) cancelled() bool {
-	return e.aborted || e.ctx != nil && e.ctx.Err() != nil
+	return e.Aborted() || e.ctx != nil && e.ctx.Err() != nil
 }
 
 // stopped reports whether no further rows, bands or pages must be started.
@@ -355,7 +360,7 @@ func (e *ReportEngine) fail(err error) {
 	if e.runErr == nil {
 		e.runErr = err
 	}
-	e.aborted = true
+	e.aborted.Store(true)
 }
 
 // UnlimitedHeight returns whether the current page has unlimited (dynamic) height.
@@ -455,7 +460,8 @@ func (e *ReportEngine) Run(opts RunOptions) error {
 // runPhase1 initialises data sources and fires the OnStartReport event.
 func (e *ReportEngine) runPhase1(resetDataState bool) error {
 	e.date = time.Now()
-	e.aborted = false
+	e.aborted.Store(false)
+	e.report.SetAborted(false)
 	e.runErr = nil
 	e.knownTotalPages = 0 // left set when a second pass fails
 	e.startReportFired = false

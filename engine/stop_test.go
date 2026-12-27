@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -230,5 +231,67 @@ func TestRun_AfterCancelIsClean(t *testing.T) {
 	}
 	if got := layoutOf(e); got != layoutOf(want) {
 		t.Errorf("second Run differs from a fresh one:\n%s\nwant\n%s", got, layoutOf(want))
+	}
+}
+
+// Abort comes from another goroutine, through the report or the engine.
+func TestAbort_FromAnotherGoroutine(t *testing.T) {
+	for _, via := range []string{"report", "engine"} {
+		t.Run(via, func(t *testing.T) {
+			ds := newHookDS(100)
+			r, _ := stopReport(ds, 20, false)
+			e := New(r)
+			abort, aborted := r.Abort, r.Aborted
+			if via == "engine" {
+				abort, aborted = e.Abort, e.Aborted
+			}
+			ds.onNext = func(reads int) {
+				if reads == 3 {
+					go abort()
+					for !aborted() { // no other synchronization, for -race
+						runtime.Gosched()
+					}
+				}
+			}
+			if err := e.Run(DefaultRunOptions()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !e.Aborted() {
+				t.Error("engine.Aborted() = false")
+			}
+			got := layoutOf(e)
+			if n := strings.Count(got, "Data1"); n != 3 {
+				t.Errorf("%d rows printed, want 3", n)
+			}
+			if !strings.Contains(got, "PageFooter1") {
+				t.Error("the stopped page has no footer")
+			}
+
+			// The next run starts afresh.
+			ds.onNext = nil
+			if err := e.Run(DefaultRunOptions()); err != nil {
+				t.Fatalf("second Run: %v", err)
+			}
+			if n := strings.Count(layoutOf(e), "Data1"); n != 100 || e.Aborted() {
+				t.Errorf("second Run: %d rows, Aborted() = %v", n, e.Aborted())
+			}
+		})
+	}
+}
+
+// Report.Abort stops Prepare, which returns the pages made so far.
+func TestAbort_Prepare(t *testing.T) {
+	ds := newHookDS(100)
+	r, _ := stopReport(ds, 20, false)
+	ds.onNext = func(reads int) {
+		if reads == 3 {
+			r.Abort()
+		}
+	}
+	if err := r.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if n := r.PreparedPages().Count(); n != 1 || !r.Aborted() {
+		t.Errorf("%d pages, Aborted() = %v, want 1 page and true", n, r.Aborted())
 	}
 }

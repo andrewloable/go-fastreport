@@ -49,11 +49,13 @@ func newDataBandColumnState(e *ReportEngine, db *band.DataBand) *dataBandColumnS
 func (e *ReportEngine) showBandInColumn(db *band.DataBand, cs *dataBandColumnState) {
 	bb := &db.BandBase
 	if !bb.Visible() {
+		e.processTotals(bb, false)
 		return
 	}
 
 	height := e.CalcBandHeight(bb)
 	if height <= 0 {
+		e.processTotals(bb, true)
 		return
 	}
 
@@ -142,6 +144,7 @@ func (e *ReportEngine) showBandInColumn(db *band.DataBand, cs *dataBandColumnSta
 	// Fire events after placing the band.
 	bb.FireAfterLayout()
 	bb.FireAfterPrint()
+	e.processTotals(bb, true)
 }
 
 // flushColumnRow flushes any partially-filled column row at the end of iteration.

@@ -453,10 +453,12 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 		if e.report != nil {
 			visible := b.CalcVisibleExpression(expr, e.calcVisible)
 			if !visible {
+				e.processTotals(b, false)
 				return
 			}
 		}
 	} else if !b.Visible() {
+		e.processTotals(b, false)
 		return
 	}
 
@@ -524,6 +526,7 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 	if height <= 0 {
 		b.FireAfterLayout()
 		b.FireAfterPrint()
+		e.processTotals(b, true)
 		if addedOutline {
 			e.OutlineUp()
 		}
@@ -755,6 +758,10 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 		e.pendingAcrossTable = nil
 		e.renderManualBuildAcrossThenDown(at.base, at.originX, at.originY, at.bandName)
 	}
+
+	// C# ref: ReportEngine.Bands.cs ShowBand line 228. The band is complete here,
+	// so a page break it caused is behind us and a split band counts once.
+	e.processTotals(b, true)
 
 	// Render outer subreports (PrintOnParent=false) before the child band.
 	// Mirrors C# ShowBand lines 229-232:

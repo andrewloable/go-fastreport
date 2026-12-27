@@ -30,6 +30,7 @@ func (e *ReportEngine) initTotals() {
 		if at.PrintOn != "" {
 			at.IsPageFooter = pageFooterBands[strings.ToLower(at.PrintOn)]
 		}
+		e.syncTotal(at) // drop the value of a previous run or pass
 	}
 }
 
@@ -149,7 +150,6 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 	if e.report == nil || len(e.aggregateTotals) == 0 {
 		return
 	}
-	dict := e.report.Dictionary()
 
 	for _, at := range e.aggregateTotals {
 		// Skip if Evaluator is set and doesn't match the current band.
@@ -184,15 +184,33 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 
 		_ = at.Add(val)
 
-		if dict != nil {
-			for _, t := range dict.Totals() {
-				if strings.EqualFold(t.Name, at.Name) {
-					t.Value = at.Value()
-					break
-				}
-			}
+		e.syncTotal(at)
+	}
+}
+
+// syncTotal publishes the value of at to the dictionary's simple Total of the
+// same name, where expressions read it.
+func (e *ReportEngine) syncTotal(at *data.AggregateTotal) {
+	if dict := e.report.Dictionary(); dict != nil {
+		if t := dict.FindTotal(at.Name); t != nil {
+			t.Value = at.Value()
 		}
 	}
+}
+
+// processTotals updates the totals after band b was shown: a data band adds its
+// row to the totals it drives, any band resets the totals printed on it.
+// Called once per shown band, however many pages it was split over.
+//
+// C# ref: ReportEngine.Bands.cs ProcessTotals → TotalCollection.ProcessBand
+func (e *ReportEngine) processTotals(b *band.BandBase, visible bool) {
+	if b == nil {
+		return
+	}
+	if visible && b.FlagIsDataBand {
+		e.accumulateTotalsForBand(b.Name())
+	}
+	e.resetTotalsForBand(b.Name(), b.Repeated())
 }
 
 // endKeepTotals merges the values collected while keeping into the totals and
@@ -201,16 +219,8 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string) {
 // C# ref: TotalCollection.EndKeep
 func (e *ReportEngine) endKeepTotals() {
 	for _, at := range e.aggregateTotals {
-		before := at.Value()
 		at.EndKeep()
-		if at.Value() == before {
-			continue // nothing was kept: a total without rows stays empty
-		}
-		if dict := e.report.Dictionary(); dict != nil {
-			if t := dict.FindTotal(at.Name); t != nil {
-				t.Value = at.Value()
-			}
-		}
+		e.syncTotal(at)
 	}
 }
 
@@ -230,20 +240,14 @@ func (e *ReportEngine) resetTotalsForBand(bandName string, repeated bool) {
 		if !strings.EqualFold(at.PrintOn, bandName) {
 			continue
 		}
-		if !at.ResetAfterPrint {
+		// C# adds or resets, never both.
+		if !at.ResetAfterPrint || strings.EqualFold(at.Evaluator, bandName) {
 			continue
 		}
 		if repeated && !at.ResetOnReprint {
 			continue
 		}
 		at.Reset()
-		if dict := e.report.Dictionary(); dict != nil {
-			for _, t := range dict.Totals() {
-				if strings.EqualFold(t.Name, at.Name) {
-					t.Value = at.Value()
-					break
-				}
-			}
-		}
+		e.syncTotal(at)
 	}
 }

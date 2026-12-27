@@ -76,11 +76,6 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 		db.SetIsFirstRow(isFirstRow)
 		db.SetIsLastRow(isLastRow)
 
-		// Accumulate aggregate totals for this row, filtering by the current
-		// data band name so only totals whose Evaluator matches accumulate.
-		// C# ref: TotalCollection.ProcessBand → if (total.Evaluator == band) total.AddValue()
-		e.accumulateTotalsForBand(db.Name())
-
 		// keep header
 		if isFirstRow && keepFirstRow {
 			e.startKeepBand(&db.BandBase)
@@ -381,8 +376,6 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 				e.report.SetCalcContext(fullDS)
 			}
 		}
-		// Accumulate aggregate totals for this row, filtering by band name.
-		e.accumulateTotalsForBand(db.Name())
 
 		// keep header
 		if isFirstRow && keepFirstRow {
@@ -598,11 +591,6 @@ func (e *ReportEngine) showDataBandFooter(db *band.DataBand) {
 	e.RemoveReprint(footerBand(ftr))
 	if ftr != nil {
 		e.ShowFullBand(&ftr.HeaderFooterBandBase.BandBase)
-		// C# TotalCollection.ProcessBand: after a footer band is printed,
-		// reset any totals whose PrintOn matches this footer's name and
-		// whose ResetAfterPrint=true.
-		// C# ref: ReportEngine.Bands.cs ShowBand → totals.ProcessBand(band)
-		e.resetTotalsForBand(ftr.Name(), ftr.Repeated())
 	}
 	if hdr := db.Header(); hdr != nil {
 		e.RemoveReprint(&hdr.HeaderFooterBandBase.BandBase)
@@ -786,7 +774,6 @@ func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSo
 			if e.report != nil {
 				e.report.SetCalcContext(fullDS)
 			}
-			e.accumulateTotalsForBand(db.Name())
 
 			if !headerShown {
 				if hdr := db.Header(); hdr != nil {

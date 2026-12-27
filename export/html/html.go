@@ -67,6 +67,13 @@ type Exporter struct {
 	// inlined on each element. Matches C# HTMLExportStyles.InlineStyles.
 	// C# reference: HTMLExportStyles.cs GetStyle(string) → InlineStyle(style).
 	InlineStyles bool
+	// SanitizeHTML makes markup that comes from report data safe to show in a
+	// browser. HTML objects, text objects that render HTML tags and RTF objects
+	// keep only simple formatting tags; everything else is shown as text. SVG
+	// objects are written as <img>, where scripts cannot run.
+	// The default (false) writes such markup unchanged, as C# does. Set it when
+	// the data is not trusted.
+	SanitizeHTML bool
 	// Mode controls the output structure.
 	// ExportModeSingleFile (default): one HTML file written to the io.Writer.
 	// ExportModeMultiPage: one file per page written to OutputDir.
@@ -470,11 +477,11 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, scale float32) {
 	case preview.ObjectTypeHtml:
 		// Emit raw HTML markup inside a positioned container div.
 		// Text is not HTML-escaped so that embedded tags are preserved.
-		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), obj.Text))
+		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), e.markup(obj.Text)))
 
 	case preview.ObjectTypeRTF:
 		// Convert RTF to HTML preserving bold, italic, underline, paragraph breaks, etc.
-		htmlContent := utils.RTFToHTML(obj.Text)
+		htmlContent := e.markup(utils.RTFToHTML(obj.Text))
 		e.sb.WriteString(fmt.Sprintf(`<div %s>%s</div>`, styleAttr("overflow:hidden;"), htmlContent))
 
 	case preview.ObjectTypePicture:
@@ -718,8 +725,11 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, scale float32) {
 			if svgData := e.pp.BlobStore.Get(obj.BlobIdx); len(svgData) > 0 {
 				// Emit SVG inline inside a positioned container div.
 				e.sb.WriteString(fmt.Sprintf(`<div %s>`, styleAttr("")))
-				svgStr := string(svgData)
-				e.sb.WriteString(svgStr)
+				if e.SanitizeHTML {
+					e.sb.WriteString(`<img src="data:image/svg+xml;base64,` + base64.StdEncoding.EncodeToString(svgData) + `">`)
+				} else {
+					e.sb.Write(svgData)
+				}
 				e.sb.WriteString(`</div>`)
 				break
 			}
@@ -908,7 +918,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 		outerCSS.WriteString("text-decoration:line-through;")
 	}
 	// C# uses unquoted font-family and "line-height: " (space after colon).
-	outerCSS.WriteString(fmt.Sprintf("font-family:%s;font-size:%spx;", font.Name, pxVal(fontPx)))
+	outerCSS.WriteString(fmt.Sprintf("font-family:%s;font-size:%spx;", export.CSSFontName(font.Name), pxVal(fontPx)))
 
 	// Line height: ParagraphFormat.LineSpacingType takes precedence over LineHeight.
 	// Mirrors C# AdvancedTextRenderer line-spacing computation (HtmlTextRenderer.cs lines 1670-1684).
@@ -1170,7 +1180,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 	// ── Format text content ──
 	var innerText string
 	if obj.TextRenderType == 1 || obj.TextRenderType == 2 {
-		innerText = text
+		innerText = e.markup(text)
 	} else {
 		innerText = formatTextContent(text, fontPx)
 	}
@@ -1353,6 +1363,14 @@ func (e *Exporter) cssClass(css string) string {
 		return ""
 	}
 	return e.css.Register(css)
+}
+
+// markup returns HTML that comes from the report, sanitized when SanitizeHTML is set.
+func (e *Exporter) markup(s string) string {
+	if e.SanitizeHTML {
+		return sanitizeHTML(s)
+	}
+	return s
 }
 
 // ── CSS helpers ─────────────────────────────────────────────────────────────────

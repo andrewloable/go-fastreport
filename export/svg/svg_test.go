@@ -1882,3 +1882,13 @@ func TestSVGExporter_TextObject_Hyperlink_UnsafeScheme(t *testing.T) {
 		}
 	}
 }
+
+func TestSVGExporter_FontName_CannotBreakOutOfCSS(t *testing.T) {
+	out := exportSVG(t, buildPageWithObjects([]preview.PreparedObject{{
+		Name: "T", Kind: preview.ObjectTypeText, Width: 150, Height: 20, Text: "x",
+		Font: style.Font{Name: `Arial'"><script>`, Size: 10},
+	}}))
+	if !strings.Contains(out, "font-family:'Arialscript';") {
+		t.Errorf("font name not cleaned: %s", out)
+	}
+}

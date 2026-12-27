@@ -107,6 +107,18 @@ func SafeURL(value string) string {
 	return ""
 }
 
+// CSSFontName removes the characters from name that could end a CSS font-family
+// value or the attribute or <style> element around it. No real font name has
+// them. C# writes the name unchecked.
+func CSSFontName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(";{}<>\"'\\", r) {
+			return -1
+		}
+		return r
+	}, name)
+}
+
 // XMLString escapes s for safe inclusion in XML text content.
 // It escapes &, <, > and the control characters CR/LF/TAB.
 func XMLString(s string) string {

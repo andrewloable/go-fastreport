@@ -754,13 +754,28 @@ err := exp.Export(r.PreparedPages(), w)   // w is any io.Writer
 
 | Package | Constructor | Notable options |
 |---------|-------------|-----------------|
-| `export/html` | `html.NewExporter()` | `Title`, `EmbedCSS`, `InlineStyles`, `Layers`, `Scale`, `Mode` (single file / multi-page / navigator), `OutputDir`, `BaseName` |
+| `export/html` | `html.NewExporter()` | `Title`, `EmbedCSS`, `InlineStyles`, `SanitizeHTML`, `Layers`, `Scale`, `Mode` (single file / multi-page / navigator), `OutputDir`, `BaseName` |
 | `export/pdf` | `pdf.NewExporter()` | `Title`, `Author`, `Subject`, `Keywords`, `UseCMYK`, `ImageDpi`, `JpegQuality` |
 | `export/image` | `image.NewExporter()` | `Format` (PNG/JPEG/GIF/BMP/TIFF), `ResolutionX/Y`, `Scale`, `SeparateFiles`, `MultiFrameTiff`, `BackgroundColor` |
 | `export/xlsx` | `xlsx.NewExporter()` | `SheetName` |
 | `export/csv` | `csv.NewExporter()` | `Separator`, `Quote`, `HeaderRow` |
 | `export/rtf` | `rtf.NewExporter()` | WYSIWYG text frames in twips |
 | `export/svg` | `svg.NewExporter()` | `Title`, `EmbedFonts` |
+
+The HTML exporter writes HTML objects, text objects with HTML tags and SVG
+objects unchanged, as FastReport .NET does. When such texts can contain data you
+do not trust, set `SanitizeHTML`:
+
+```go
+exp := html.NewExporter()
+exp.SanitizeHTML = true
+```
+
+Then only the tags `b i u s strike sub sup br p span font a` with the attributes
+`style color face size href` stay markup, everything else shows as text, and SVG
+is embedded as an `<img>`. `style` values are kept, so data can still change how
+its text looks. Link targets are checked with or without this option: URLs with
+a scheme other than http, https, mailto, tel, ftp or file are dropped.
 
 All exporters embed `export.ExportBase`, which adds:
 

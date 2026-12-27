@@ -349,7 +349,7 @@ func (e *Exporter) renderText(obj preview.PreparedObject, x, y, w, h float32) {
 
 	// Build CSS style for the foreignObject div.
 	var css strings.Builder
-	css.WriteString(fmt.Sprintf("font-family:'%s';font-size:%.2fpx;", fontName, fontPx))
+	css.WriteString(fmt.Sprintf("font-family:'%s';font-size:%.2fpx;", export.CSSFontName(fontName), fontPx))
 	css.WriteString(fmt.Sprintf("color:%s;", rgbaCSS(tc)))
 	if font.Style&style.FontStyleBold != 0 {
 		css.WriteString("font-weight:bold;")

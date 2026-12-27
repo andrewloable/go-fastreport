@@ -498,3 +498,14 @@ func TestFormat_NetPattern(t *testing.T) {
 		t.Errorf("Format(1.5, 0.00) = %v, %v; want 1.50", got, err)
 	}
 }
+
+var (
+	upper = BuiltinFunctions()["Upper"].(func(string) string)
+	lower = BuiltinFunctions()["Lower"].(func(string) string)
+)
+
+func TestUpperLower_Unicode(t *testing.T) {
+	if got := upper("é") + lower("Ж"); got != "Éж" {
+		t.Errorf("got %q, want Éж", got)
+	}
+}

@@ -3,6 +3,7 @@ package expr
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/andrewloable/go-fastreport/format"
@@ -34,8 +35,8 @@ func BuiltinFunctions() map[string]any {
 		"Int":       toInt,
 		"Float":     toFloat,
 		"Len":       strLen,
-		"Upper":     upper,
-		"Lower":     lower,
+		"Upper":     strings.ToUpper,
+		"Lower":     strings.ToLower,
 		"Substring": substring,
 	}
 }
@@ -162,30 +163,6 @@ func toFloat(value any) (float64, error) {
 // strLen returns the number of runes in the string.
 func strLen(s string) int {
 	return len([]rune(s))
-}
-
-// upper returns the uppercase version of s.
-func upper(s string) string {
-	result := make([]rune, 0, len(s))
-	for _, r := range s {
-		if r >= 'a' && r <= 'z' {
-			r -= 'a' - 'A'
-		}
-		result = append(result, r)
-	}
-	return string(result)
-}
-
-// lower returns the lowercase version of s.
-func lower(s string) string {
-	result := make([]rune, 0, len(s))
-	for _, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			r += 'a' - 'A'
-		}
-		result = append(result, r)
-	}
-	return string(result)
 }
 
 // substring returns a substring of s starting at startIndex with the given

@@ -104,7 +104,9 @@ func (c *CSVDataSource) Init() error {
 	}
 
 	// Reset base.
+	alias := c.Alias()
 	c.BaseDataSource = *data.NewBaseDataSource(c.Name())
+	c.SetAlias(alias)
 
 	if len(allRecords) == 0 {
 		return c.BaseDataSource.Init()

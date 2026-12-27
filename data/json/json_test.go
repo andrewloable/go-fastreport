@@ -259,3 +259,16 @@ func TestColumns(t *testing.T) {
 		t.Errorf("Columns len = %d, want 3", len(cols))
 	}
 }
+
+// FRX files bind by Alias, so Init must not reset it to the name.
+func TestInit_KeepsAlias(t *testing.T) {
+	ds := jsondata.New("name")
+	ds.SetAlias("ali")
+	ds.SetJSON(`[{"id":1}]`)
+	if err := ds.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if ds.Name() != "name" || ds.Alias() != "ali" {
+		t.Errorf("Name, Alias = %q, %q, want name, ali", ds.Name(), ds.Alias())
+	}
+}

@@ -155,7 +155,9 @@ func (j *JSONDataSource) Init() error {
 			collectColumns(firstObj, "", colSet, &colOrder, j.SimpleStructure)
 		}
 	}
+	alias := j.Alias()
 	j.BaseDataSource = *data.NewBaseDataSource(j.Name())
+	j.SetAlias(alias)
 	for _, col := range colOrder {
 		j.AddColumn(data.Column{Name: col, Alias: col, DataType: "any"})
 	}

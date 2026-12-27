@@ -65,12 +65,9 @@ type AggregateTotal struct {
 	distinctValues map[any]struct{}
 	initialized    bool
 
-	// keep-together snapshot fields (used by StartKeep/EndKeep)
-	keepSum         float64
-	keepCount       int
-	keepMinVal      float64
-	keepMaxVal      float64
-	keepInitialized bool
+	// keepTotal collects the values added between StartKeep and EndKeep;
+	// non-nil while keeping.
+	keepTotal *AggregateTotal
 }
 
 // NewAggregateTotal creates an AggregateTotal with defaults (TotalTypeSum,
@@ -84,7 +81,8 @@ func NewAggregateTotal(name string) *AggregateTotal {
 	}
 }
 
-// Reset clears the accumulated state.
+// Reset clears the accumulated state. Values collected since StartKeep are not
+// part of that state yet and survive, as in C# Total.Clear().
 func (t *AggregateTotal) Reset() {
 	t.sum = 0
 	t.count = 0
@@ -96,9 +94,13 @@ func (t *AggregateTotal) Reset() {
 
 // Add accumulates a value into the aggregate.
 // value must be convertible to float64 for numeric aggregates.
+// While keeping, the value only becomes part of Value() at EndKeep.
 func (t *AggregateTotal) Add(value any) error {
 	if value == nil {
 		return nil
+	}
+	if t.keepTotal != nil {
+		return t.keepTotal.Add(value)
 	}
 	switch t.TotalType {
 	case TotalTypeCount:
@@ -157,37 +159,44 @@ func (t *AggregateTotal) Value() any {
 	}
 }
 
-// StartKeep snapshots the current accumulator state into internal keep* fields.
+// StartKeep makes Add collect values separately until EndKeep, so that a page
+// footer printed in between does not include rows that move to the next page.
 // Only page-footer totals (IsPageFooter=true) participate in the keep mechanism.
-// Mirrors C# Total.StartKeep() which early-returns when !IsPageFooter.
+// Mirrors C# Total.StartKeep() which early-returns when !IsPageFooter or already keeping.
 func (t *AggregateTotal) StartKeep() {
-	if !t.IsPageFooter {
+	if !t.IsPageFooter || t.keepTotal != nil {
 		return
 	}
-	t.keepSum = t.sum
-	t.keepCount = t.count
-	t.keepMinVal = t.minVal
-	t.keepMaxVal = t.maxVal
-	t.keepInitialized = t.initialized
+	t.keepTotal = t.Clone()
 }
 
-// EndKeep restores the accumulator state from the snapshot taken by StartKeep.
+// EndKeep merges the values collected since StartKeep into the total.
 // Only page-footer totals (IsPageFooter=true) are affected.
-// Mirrors C# Total.EndKeep() which early-returns when !IsPageFooter.
+// Mirrors C# Total.EndKeep() which early-returns when !IsPageFooter or not keeping.
 func (t *AggregateTotal) EndKeep() {
-	if !t.IsPageFooter {
+	if !t.IsPageFooter || t.keepTotal == nil {
 		return
 	}
-	t.sum = t.keepSum
-	t.count = t.keepCount
-	t.minVal = t.keepMinVal
-	t.maxVal = t.keepMaxVal
-	t.initialized = t.keepInitialized
+	k := t.keepTotal
+	t.keepTotal = nil
+	t.sum += k.sum
+	t.count += k.count
+	if k.initialized {
+		if !t.initialized || k.minVal < t.minVal {
+			t.minVal = k.minVal
+		}
+		if !t.initialized || k.maxVal > t.maxVal {
+			t.maxVal = k.maxVal
+		}
+		t.initialized = true
+	}
+	for v := range k.distinctValues {
+		t.distinctValues[v] = struct{}{}
+	}
 }
 
 // Clone creates a copy of the AggregateTotal with the same configuration
-// but fresh (zero) accumulator state. The keep-together snapshot fields are
-// also reset.
+// but fresh (zero) accumulator state. The clone is not keeping.
 func (t *AggregateTotal) Clone() *AggregateTotal {
 	return &AggregateTotal{
 		Name:                 t.Name,
@@ -199,6 +208,7 @@ func (t *AggregateTotal) Clone() *AggregateTotal {
 		ResetOnReprint:       t.ResetOnReprint,
 		Evaluator:            t.Evaluator,
 		PrintOn:              t.PrintOn,
+		IsPageFooter:         t.IsPageFooter,
 		distinctValues:       make(map[any]struct{}),
 	}
 }

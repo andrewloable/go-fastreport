@@ -99,9 +99,7 @@ func (e *ReportEngine) StartKeep() {
 func (e *ReportEngine) EndKeep() {
 	if e.keeping {
 		// C# line 99: Report.Dictionary.Totals.EndKeep()
-		for _, at := range e.aggregateTotals {
-			at.EndKeep()
-		}
+		e.endKeepTotals()
 		// C# line 100: EndKeepReprint()
 		e.endKeepReprint()
 		e.keeping = false

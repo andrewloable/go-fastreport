@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"image/color"
 	"sort"
 	"strings"
@@ -450,9 +451,7 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 	// then re-evaluated on the final pass.
 	if expr := b.VisibleExpression(); expr != "" {
 		if e.report != nil {
-			visible := b.CalcVisibleExpression(expr, func(s string) (any, error) {
-				return e.report.Calc(s)
-			})
+			visible := b.CalcVisibleExpression(expr, e.calcVisible)
 			if !visible {
 				return
 			}
@@ -1327,4 +1326,15 @@ func (e *ReportEngine) restoreBandEvenStyle(b *band.BandBase) {
 		}
 	}
 	b.RestoreState()
+}
+
+// calcVisible evaluates a VisibleExpression. An expression that cannot be
+// evaluated fails the run, as in C#; showing the object anyway could reveal
+// what the expression is meant to hide.
+func (e *ReportEngine) calcVisible(expression string) (any, error) {
+	v, err := e.report.Calc(expression)
+	if err != nil {
+		e.fail(fmt.Errorf("visible expression: %w", err))
+	}
+	return v, err
 }

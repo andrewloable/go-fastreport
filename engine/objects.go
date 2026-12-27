@@ -3423,9 +3423,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		if expr != "" {
 			// Expression present: evaluate it; result overrides static Visible.
 			if e.report != nil {
-				visible := v.CalcVisibleExpression(expr, func(s string) (any, error) {
-					return e.report.Calc(s)
-				})
+				visible := v.CalcVisibleExpression(expr, e.calcVisible)
 				if !visible {
 					return nil
 				}

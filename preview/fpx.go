@@ -118,6 +118,7 @@ type fpxObject struct {
 	PaddingRight             float32
 	PaddingBottom            float32
 	Trimming                 int
+	CanBreak                 bool
 	ParagraphOffset          float32
 	ParagraphFirstLineIndent float32
 	ParagraphLineSpacing     float32
@@ -349,6 +350,7 @@ func encodeObjects(objs []PreparedObject) []fpxObject {
 			PaddingRight:             o.PaddingRight,
 			PaddingBottom:            o.PaddingBottom,
 			Trimming:                 o.Trimming,
+			CanBreak:                 o.CanBreak,
 			ParagraphOffset:          o.ParagraphOffset,
 			ParagraphFirstLineIndent: o.ParagraphFirstLineIndent,
 			ParagraphLineSpacing:     o.ParagraphLineSpacing,
@@ -553,6 +555,7 @@ func decodeObjects(src []fpxObject) []PreparedObject {
 			PaddingRight:             fo.PaddingRight,
 			PaddingBottom:            fo.PaddingBottom,
 			Trimming:                 fo.Trimming,
+			CanBreak:                 fo.CanBreak,
 			ParagraphOffset:          fo.ParagraphOffset,
 			ParagraphFirstLineIndent: fo.ParagraphFirstLineIndent,
 			ParagraphLineSpacing:     fo.ParagraphLineSpacing,

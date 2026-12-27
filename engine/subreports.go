@@ -107,9 +107,7 @@ func (e *ReportEngine) RenderInnerSubreport(parentBand *band.BandBase, sr *objec
 //   if (subreport.Visible && ...) RenderXxxSubreport(...)
 func (e *ReportEngine) evalSubreportVisible(sr *object.SubreportObject) bool {
 	if expr := sr.VisibleExpression(); expr != "" && e.report != nil {
-		visible := sr.CalcVisibleExpression(expr, func(s string) (any, error) {
-			return e.report.Calc(s)
-		})
+		visible := sr.CalcVisibleExpression(expr, e.calcVisible)
 		sr.SetVisible(visible)
 	}
 	return sr.Visible()

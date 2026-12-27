@@ -359,9 +359,7 @@ func (e *ReportEngine) showBand(b report.Base) {
 		expr := v.VisibleExpression()
 		if expr != "" {
 			if e.report != nil {
-				visible := v.CalcVisibleExpression(expr, func(s string) (any, error) {
-					return e.report.Calc(s)
-				})
+				visible := v.CalcVisibleExpression(expr, e.calcVisible)
 				if !visible {
 					return
 				}

@@ -460,7 +460,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 			}
 			dict.AddAggregateTotal(at)
 		case "JsonDataConnection":
-			conn, sources := deserializeJsonConnection(rdr)
+			conn, sources := deserializeJsonConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
@@ -472,7 +472,7 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 				dict.AddDataSource(ds)
 			}
 		case "XmlDataConnection":
-			conn, sources := deserializeXmlConnection(rdr)
+			conn, sources := deserializeXmlConnection(rdr, baseDir)
 			dict.AddConnection(conn)
 			for _, ds := range sources {
 				dict.AddDataSource(ds)
@@ -498,9 +498,25 @@ func deserializeDictionary(rdr *serial.Reader, dict *data.Dictionary, baseDir st
 	}
 }
 
+// isURL reports whether s is an http(s) address rather than a file path.
+func isURL(s string) bool {
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// resolveDataPath makes a relative data file path relative to baseDir, the
+// directory of the FRX file. URLs and absolute paths are returned unchanged.
+func resolveDataPath(path, baseDir string) string {
+	if path == "" || baseDir == "" || filepath.IsAbs(path) || isURL(path) {
+		return path
+	}
+	return filepath.Join(baseDir, path)
+}
+
 // deserializeJsonConnection reads a <JsonDataConnection> element and returns
-// the connection stub plus any nested data sources it exposes.
-func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []data.DataSource) {
+// the connection stub plus any nested data sources it exposes. baseDir is the
+// FRX directory, used to resolve a relative file path.
+func deserializeJsonConnection(rdr *serial.Reader, baseDir string) (*data.DataConnectionBase, []data.DataSource) {
 	name := rdr.ReadStr("Name", "JsonConnection")
 	connStr := rdr.ReadStr("ConnectionString", "")
 	enabled := rdr.ReadBool("Enabled", true)
@@ -510,8 +526,6 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 	conn.SetEnabled(enabled)
 	conn.ConnectionString = connStr
 
-	// The connection string for JsonDataConnection contains the file path.
-	filePath := connStr
 
 	var sources []data.DataSource
 	for {
@@ -520,7 +534,7 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 			break
 		}
 		if ct == "TableDataSource" {
-			ds := deserializeJsonTableDataSource(rdr, filePath)
+			ds := deserializeJsonTableDataSource(rdr, connStr, baseDir)
 			sources = append(sources, ds)
 		} else {
 			_ = rdr.SkipElement()
@@ -531,8 +545,10 @@ func deserializeJsonConnection(rdr *serial.Reader) (*data.DataConnectionBase, []
 }
 
 // deserializeJsonTableDataSource reads a <TableDataSource> nested inside a
-// JsonDataConnection and returns a JSONDataSource configured with the file path.
-func deserializeJsonTableDataSource(rdr *serial.Reader, filePath string) data.DataSource {
+// JsonDataConnection and returns a JSONDataSource configured from the
+// connection string: a plain file path, or a key list whose Json value is
+// inline JSON, a URL (C# JsonDataSourceConnection.InitConnection) or a file path.
+func deserializeJsonTableDataSource(rdr *serial.Reader, connStr, baseDir string) data.DataSource {
 	name := rdr.ReadStr("Name", "")
 	alias := rdr.ReadStr("Alias", name)
 	rootPath := rdr.ReadStr("TableName", "")
@@ -546,7 +562,18 @@ func deserializeJsonTableDataSource(rdr *serial.Reader, filePath string) data.Da
 	}
 	ds := jsondata.New(name)
 	ds.SetAlias(alias)
-	ds.SetFilePath(filePath)
+	source := connStr
+	if strings.Contains(connStr, "=") && !isURL(connStr) {
+		cs := jsondata.NewConnectionStringBuilder(connStr)
+		source = strings.TrimSpace(cs.Json())
+		ds.SimpleStructure = cs.SimpleStructure()
+		ds.SetHTTPHeaders(cs.Headers())
+	}
+	if isURL(source) || strings.HasPrefix(source, "{") || strings.HasPrefix(source, "[") {
+		ds.SetJSON(source)
+	} else {
+		ds.SetFilePath(resolveDataPath(source, baseDir))
+	}
 	ds.SetRootPath(rootPath)
 	return ds
 }
@@ -603,19 +630,16 @@ func deserializeCsvConnection(rdr *serial.Reader, baseDir string) (*data.DataCon
 			if storeData && tableDataB64 != "" {
 				if ds := parseCsvInlineDataSet(dsName, alias, csvFileName, tableDataB64); ds != nil {
 					sources = append(sources, ds)
+					_ = rdr.FinishChild()
 					continue
 				}
 			}
 
 			// Fall back to file-based CSV.
 			// csvFileName is relative to the FRX directory when baseDir is set.
-			filePath := csvFileName
-			if filePath != "" && baseDir != "" && !filepath.IsAbs(filePath) {
-				filePath = filepath.Join(baseDir, filePath)
-			}
 			ds := csvdata.New(dsName)
 			ds.SetAlias(alias)
-			ds.SetFilePath(filePath)
+			ds.SetFilePath(resolveDataPath(csvFileName, baseDir))
 			sources = append(sources, ds)
 		} else {
 			_ = rdr.SkipElement()
@@ -746,8 +770,10 @@ func parseCsvInlineDataSet(dsName, alias, tableName, tableDataB64 string) data.D
 	return bs
 }
 
-// deserializeXmlConnection reads an <XmlDataConnection> element.
-func deserializeXmlConnection(rdr *serial.Reader) (*data.DataConnectionBase, []data.DataSource) {
+// deserializeXmlConnection reads an <XmlDataConnection> element. Its connection
+// string is a plain file path or a key list with an XmlFile value. baseDir is
+// the FRX directory, used to resolve a relative path.
+func deserializeXmlConnection(rdr *serial.Reader, baseDir string) (*data.DataConnectionBase, []data.DataSource) {
 	name := rdr.ReadStr("Name", "XmlConnection")
 	connStr := rdr.ReadStr("ConnectionString", "")
 	enabled := rdr.ReadBool("Enabled", true)
@@ -758,6 +784,10 @@ func deserializeXmlConnection(rdr *serial.Reader) (*data.DataConnectionBase, []d
 	conn.ConnectionString = connStr
 
 	filePath := connStr
+	if strings.Contains(connStr, "=") && !isURL(connStr) {
+		filePath = xmldata.NewConnectionStringBuilder(connStr).XmlFile()
+	}
+	filePath = resolveDataPath(filePath, baseDir)
 
 	var sources []data.DataSource
 	for {

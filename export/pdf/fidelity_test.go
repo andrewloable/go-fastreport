@@ -316,3 +316,59 @@ func TestPDFExporter_Image_SharedBetweenPages(t *testing.T) {
 		}
 	}
 }
+
+// sansHex returns text as the embedded regular sans font encodes it.
+func sansHex(text string) string {
+	fm := pdf.NewPDFFontManager(pdf.NewWriter())
+	return fm.EncodeText(fm.RegisterFont("Arial", false, false), text)
+}
+
+func watermarkPage(wm preview.PreparedWatermark) *preview.PreparedPages {
+	pp := pageWithObjects([]preview.PreparedObject{{
+		Kind: preview.ObjectTypeText, Text: "band", Width: 100, Height: 20,
+		Font: style.Font{Name: "Arial", Size: 10}, TextColor: color.RGBA{A: 255},
+	}})
+	wm.Enabled = true
+	wm.ImageBlobIdx = pp.BlobStore.Add("wm", buildPNG(2, 2))
+	pp.GetPage(0).Watermark = &wm
+	return pp
+}
+
+func TestPDFExporter_Watermark_ZOrder(t *testing.T) {
+	for _, textOnTop := range []bool{false, true} {
+		for _, imageOnTop := range []bool{false, true} {
+			got := firstContent(t, pdfOK(t, watermarkPage(preview.PreparedWatermark{
+				Text: "mark", ShowTextOnTop: textOnTop, ShowImageOnTop: imageOnTop,
+			})))
+			band, text, img := strings.Index(got, sansHex("band")), strings.Index(got, sansHex("mark")), strings.Index(got, "/WmIm0 Do")
+			if band < 0 || text < 0 || img < 0 {
+				t.Fatalf("missing content in:\n%s", got)
+			}
+			if (text > band) != textOnTop || (img > band) != imageOnTop {
+				t.Errorf("textOnTop=%v imageOnTop=%v: band@%d text@%d image@%d", textOnTop, imageOnTop, band, text, img)
+			}
+		}
+	}
+}
+
+func TestPDFExporter_Watermark_TextFontAndOpacity(t *testing.T) {
+	out := pdfOK(t, watermarkPage(preview.PreparedWatermark{
+		Text: "Чернь", Font: style.Font{Name: "Arial", Size: 60},
+		TextColor: color.RGBA{R: 128, A: 255}, TextRotation: preview.WatermarkTextRotationVertical,
+		ImageTransparency: 0.25,
+	}))
+	hex := sansHex("Чернь")
+	if strings.Contains(hex, "0000") || !strings.Contains(out, hex) {
+		t.Errorf("Cyrillic watermark %s not written", hex)
+	}
+	if _, gs, _ := strings.Cut(out, "/WM1 << "); !strings.HasPrefix(gs, "/Type /ExtGState /ca 1.0000") && !strings.HasPrefix(gs, "/Type /ExtGState /ca 1 ") {
+		t.Errorf("opaque text colour is not opaque: %.80q", gs)
+	}
+	if _, gs, _ := strings.Cut(out, "/WmGs << "); !strings.HasPrefix(gs, "/Type /ExtGState /ca 0.75") {
+		t.Errorf("image opacity should be 0.75: %.80q", gs)
+	}
+	// Vertical runs bottom to top around the page centre (446.25 × 631.5 pt).
+	if want := "-0.000000 1.000000 -1.000000 -0.000000 223.1250 315.7500 cm"; !strings.Contains(out, want) {
+		t.Errorf("want %q", want)
+	}
+}

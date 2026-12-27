@@ -159,6 +159,7 @@ func (e *Exporter) ExportPageBegin(pg *preview.PreparedPage) error {
 		heightPt = 842 // A4 height in points
 	}
 	e.curPage = NewPage(e.writer, e.pages, widthPt, heightPt)
+	e.renderWatermark(e.curPage.Contents(), pg, false)
 	return nil
 }
 
@@ -983,34 +984,28 @@ func pdfFontAlias(name string, bold, italic bool) string {
 	}
 }
 
-// ExportPageEnd finalises the current PDF page, rendering any watermark.
+// ExportPageEnd finalises the current PDF page.
 func (e *Exporter) ExportPageEnd(pg *preview.PreparedPage) error {
 	if e.curPage != nil {
-		if pg != nil && pg.Watermark != nil && pg.Watermark.Enabled {
-			e.renderWatermark(e.curPage.Contents(), pg)
-		}
+		e.renderWatermark(e.curPage.Contents(), pg, true)
 		e.curPage.Contents().Finalize()
 		e.curPage = nil
 	}
 	return nil
 }
 
-// renderWatermark draws the watermark (text and/or image) on the PDF page.
-// It respects ShowTextOnTop / ShowImageOnTop ordering: items not "on top"
-// are emitted first (behind content), items "on top" after (this function is
-// called twice from ExportPageEnd — once before content via ExportPageBegin
-// and once after via ExportPageEnd using the onTop flag).
-func (e *Exporter) renderWatermark(c *Contents, pg *preview.PreparedPage) {
-	wm := pg.Watermark
-	if wm == nil || !wm.Enabled {
+// renderWatermark draws the watermark parts (image, then text) whose
+// ShowImageOnTop / ShowTextOnTop equals onTop. It is called before the page
+// content with false and after it with true.
+func (e *Exporter) renderWatermark(c *Contents, pg *preview.PreparedPage, onTop bool) {
+	if pg == nil || pg.Watermark == nil || !pg.Watermark.Enabled {
 		return
 	}
-	// Render image watermark (behind text in Z order).
-	if wm.ImageBlobIdx >= 0 && e.pp != nil {
+	wm := pg.Watermark
+	if wm.ImageBlobIdx >= 0 && e.pp != nil && wm.ShowImageOnTop == onTop {
 		e.renderWatermarkImage(c, pg, wm)
 	}
-	// Render text watermark on top of image watermark.
-	if wm.Text != "" {
+	if wm.Text != "" && wm.ShowTextOnTop == onTop {
 		e.renderWatermarkText(c, pg, wm)
 	}
 }
@@ -1081,78 +1076,46 @@ func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, w
 	c.WriteString("Q\n")
 }
 
-// renderWatermarkText draws the watermark text (if any) as a centred, semi-transparent
-// text string on the PDF page using the cm (current transformation matrix) operator
-// to rotate the text diagonally.
+// renderWatermarkText draws the watermark text centred on the page. Like C#
+// Watermark.DrawText it is a rotated, centred text object the size of the page.
 func (e *Exporter) renderWatermarkText(c *Contents, pg *preview.PreparedPage, wm *preview.PreparedWatermark) {
 	if wm.Text == "" {
 		return
 	}
-	widthPt := float64(export.PixelsToPoints(pg.Width))
-	heightPt := float64(export.PixelsToPoints(pg.Height))
 
-	// Rotation angle in radians.
-	var angleDeg float64
+	// Clockwise angle; the diagonals follow the page's diagonal.
+	diagonal := int(math.Atan(float64(pg.Height)/float64(pg.Width)) * 180 / math.Pi)
+	var angle int
 	switch wm.TextRotation {
 	case preview.WatermarkTextRotationVertical:
-		angleDeg = 90
+		angle = 270
 	case preview.WatermarkTextRotationForwardDiagonal:
-		angleDeg = 45
+		angle = 360 - diagonal
 	case preview.WatermarkTextRotationBackwardDiagonal:
-		angleDeg = -45
-	default: // Horizontal
-		angleDeg = 0
-	}
-	angleRad := angleDeg * 3.14159265358979 / 180.0
-	cos := math.Cos(angleRad)
-	sin := math.Sin(angleRad)
-
-	// Font size in points — use the watermark font size directly (already in pt).
-	fontSize := float64(wm.Font.Size)
-	if fontSize <= 0 {
-		fontSize = 60
+		angle = diagonal
 	}
 
-	// Centre of the page.
-	cx := widthPt / 2
-	cy := heightPt / 2
-
-	// Encode the watermark text as a PDF string literal (basic ASCII escape).
-	escaped := pdfEscape(wm.Text)
-
-	col := wm.TextColor
-	// alpha: col.A = 0 → fully opaque; col.A = 255 → invisible.
-	// Convert to PDF /ca fill opacity (0.0 = transparent, 1.0 = opaque).
-	fillOpacity := 1.0 - float64(col.A)/255.0
-	if fillOpacity > 0.9 {
-		fillOpacity = 0.3 // default light transparency when no alpha specified
+	font := wm.Font
+	if font.Size <= 0 {
+		font.Size = 60
 	}
 
-	// Register an ExtGState with the fill opacity (/ca) for this watermark.
+	opacity := float64(wm.TextColor.A) / 255
 	gsDict := core.NewDictionary()
 	gsDict.Add("Type", core.NewName("ExtGState"))
-	gsDict.Add("ca", core.NewFloat(fillOpacity)) // fill opacity
-	gsDict.Add("CA", core.NewFloat(fillOpacity)) // stroke opacity
+	gsDict.Add("ca", core.NewFloat(opacity)) // fill opacity
+	gsDict.Add("CA", core.NewFloat(opacity)) // stroke opacity
 	e.curPage.AddExtGState("WM1", gsDict)
 
-	// Write PDF operators: rotate+centre transformation, apply ExtGState, draw text.
-	c.WriteString("q\n")
-	// Set fill colour.
-	c.WriteString(fmt.Sprintf("%s\n", e.pdfFillColorOp(col)))
-	// Apply rotation matrix centred at (cx, cy).
-	c.WriteString(fmt.Sprintf("%.6f %.6f %.6f %.6f %.4f %.4f cm\n",
-		cos, sin, -sin, cos, cx, cy))
-	// Apply graphics state with proper transparency.
-	c.WriteString("/WM1 gs\n")
-	// Text block.
-	c.WriteString("BT\n")
-	c.WriteString(fmt.Sprintf("/F1 %.2f Tf\n", fontSize))
-	c.WriteString("0 Tr\n") // Tr 0 = fill (normal rendering mode)
-	// Centre the text horizontally (approximate: half the font size * num chars).
-	approxW := fontSize * float64(len(wm.Text)) * 0.5
-	c.WriteString(fmt.Sprintf("%.4f %.4f Td\n", -approxW/2, -fontSize/2))
-	c.WriteString(fmt.Sprintf("(%s) Tj\n", escaped))
-	c.WriteString("ET\n")
+	c.WriteString("q /WM1 gs\n")
+	// The box is three pages wide and high around the page centre, so that text
+	// longer than the page width stays centred.
+	e.renderTextObject(c, &preview.PreparedBand{}, preview.PreparedObject{
+		Kind: preview.ObjectTypeText,
+		Left: -pg.Width, Top: -pg.Height, Width: 3 * pg.Width, Height: 3 * pg.Height,
+		Angle: angle, Text: wm.Text, Font: font, TextColor: wm.TextColor,
+		HorzAlign: 1, VertAlign: 1,
+	})
 	c.WriteString("Q\n")
 }
 

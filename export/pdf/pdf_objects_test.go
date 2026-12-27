@@ -683,7 +683,7 @@ func TestPDFExporter_WatermarkText_Horizontal(t *testing.T) {
 		ImageBlobIdx: -1,
 	}
 	out := pdfOK(t, pp)
-	if !strings.Contains(out, "HORIZONTAL") {
+	if !strings.Contains(out, sansHex("HORIZONTAL")) {
 		t.Error("PDF should contain watermark text")
 	}
 }
@@ -700,7 +700,7 @@ func TestPDFExporter_WatermarkText_Vertical(t *testing.T) {
 		ImageBlobIdx: -1,
 	}
 	out := pdfOK(t, pp)
-	if !strings.Contains(out, "VERTICAL") {
+	if !strings.Contains(out, sansHex("VERTICAL")) {
 		t.Error("PDF should contain watermark text")
 	}
 }
@@ -717,7 +717,7 @@ func TestPDFExporter_WatermarkText_BackwardDiagonal(t *testing.T) {
 		ImageBlobIdx: -1,
 	}
 	out := pdfOK(t, pp)
-	if !strings.Contains(out, "BACKWARD") {
+	if !strings.Contains(out, sansHex("BACKWARD")) {
 		t.Error("PDF should contain watermark text")
 	}
 }
@@ -735,7 +735,7 @@ func TestPDFExporter_WatermarkText_ZeroFontSize(t *testing.T) {
 		ImageBlobIdx: -1,
 	}
 	out := pdfOK(t, pp)
-	if !strings.Contains(out, "ZEROSIZE") {
+	if !strings.Contains(out, sansHex("ZEROSIZE")) {
 		t.Error("PDF should contain watermark text")
 	}
 }
@@ -861,7 +861,7 @@ func TestPDFExporter_WatermarkText_ForwardDiagonal(t *testing.T) {
 		ImageBlobIdx: -1,
 	}
 	out := pdfOK(t, pp)
-	if !strings.Contains(out, "FORWARD") {
+	if !strings.Contains(out, sansHex("FORWARD")) {
 		t.Error("PDF should contain watermark text")
 	}
 }

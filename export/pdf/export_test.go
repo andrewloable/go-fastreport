@@ -231,7 +231,7 @@ func TestExporter_WatermarkText(t *testing.T) {
 		t.Error("PDF should not be empty")
 	}
 	// The watermark text should be somewhere in the PDF content stream.
-	if !strings.Contains(buf.String(), "CONFIDENTIAL") {
+	if !strings.Contains(buf.String(), sansHex("CONFIDENTIAL")) {
 		t.Error("PDF should contain watermark text 'CONFIDENTIAL'")
 	}
 }

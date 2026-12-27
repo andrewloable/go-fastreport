@@ -358,7 +358,7 @@ const (
 	// ObjectTypePolygon is a closed polygon (PolygonObject).
 	ObjectTypePolygon
 	// ObjectTypeSVG is a raw SVG document stored as UTF-8 bytes in BlobStore.
-	// HTML exporters may emit it inline; PDF/image exporters draw a placeholder.
+	// HTML and SVG exporters emit it inline; the others do not draw it.
 	ObjectTypeSVG
 	// ObjectTypeDigitalSignature is a DigitalSignatureObject.
 	// PDF exporters render it as a /Widget /Sig form field annotation.
@@ -461,6 +461,14 @@ type PreparedObject struct {
 	// ShapeKind identifies the geometric shape (for ObjectTypeShape).
 	// 0=Rectangle, 1=RoundRectangle, 2=Ellipse, 3=Triangle, 4=Diamond.
 	ShapeKind int
+	// NoOutline marks a rectangle (ObjectTypeShape, ShapeKind 0) that stands for a
+	// container or table: only its fill and visible Border lines are drawn, not the
+	// outline that a ShapeObject always has.
+	NoOutline bool
+	// DashPattern is the custom dash pattern of lines, shapes and polygons, in
+	// multiples of the line width. Empty means the style of the left border line.
+	// C# ref: DrawUtils.SetPenDashPatternOrStyle.
+	DashPattern []float32
 	// ShapeCurve is the corner radius in pixels for RoundRectangle shapes.
 	ShapeCurve float32
 	// LineDiagonal indicates a diagonal line (for ObjectTypeLine).

@@ -14,6 +14,7 @@ import (
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/preview"
+	"github.com/andrewloable/go-fastreport/utils"
 )
 
 // Exporter produces CSV output from a PreparedPages collection.
@@ -208,6 +209,10 @@ func objectText(obj preview.PreparedObject) string {
 			return "true"
 		}
 		return "false"
+	}
+	if obj.Kind == preview.ObjectTypeRTF {
+		// The last paragraph mark ends the text, it is not an empty line.
+		return strings.TrimSuffix(utils.StripRTF(obj.Text), "\n")
 	}
 	return obj.Text
 }

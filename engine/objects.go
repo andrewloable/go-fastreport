@@ -983,6 +983,10 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 				absTop := originY + sec.yOffset + rowY[ri]
 
 				cellText, cellValue := e.evalTextObject(&cell.TextObject)
+				if cellValue == nil {
+					// A matrix result cell: its text is formatted already.
+					cellValue = typedValue(cell.CurrentValue())
+				}
 				cellFill := colorFromFill(cell.Fill())
 				textColor := cell.TextColor()
 				if textColor.A == 0 {
@@ -1038,6 +1042,9 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 							Width:   child.Width(),
 							Height:  child.Height(),
 							BlobIdx: -1,
+
+							PictureSizeMode: int(child.SizeMode()),
+							PictureAngle:    child.Angle(),
 						}
 						if data := child.ImageData(); len(data) > 0 {
 							if e.preparedPages != nil {
@@ -1065,9 +1072,13 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 							ShapeKind: int(child.Shape()),
 							ShapeCurve: child.Curve(),
 							Border:    child.Border(),
+
+							DashPattern: child.DashPattern(),
 						}
 						if f, ok := child.Fill().(*style.SolidFill); ok {
 							shapePO.FillColor = f.Color
+						} else {
+							shapePO.PolyFill = child.Fill()
 						}
 						pb.Objects = append(pb.Objects, shapePO)
 					case *object.TextObject:
@@ -3671,6 +3682,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		// separately by populateContainerChildren with coordinate offsets.
 		po.Kind = preview.ObjectTypeShape
 		po.ShapeKind = 0 // Rectangle
+		po.NoOutline = true
 		po.Border = v.Border()
 		if f, ok := v.Fill().(*style.SolidFill); ok {
 			po.FillColor = f.Color
@@ -3680,6 +3692,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		po.Kind = preview.ObjectTypePolyLine
 		po.Border = v.Border()
 		po.PolyFill = v.Fill()
+		po.DashPattern = v.DashPattern()
 		if f, ok := v.Fill().(*style.SolidFill); ok {
 			po.FillColor = f.Color
 		}
@@ -3705,6 +3718,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		po.Kind = preview.ObjectTypePolygon
 		po.Border = v.Border()
 		po.PolyFill = v.Fill()
+		po.DashPattern = v.DashPattern()
 		if f, ok := v.Fill().(*style.SolidFill); ok {
 			po.FillColor = f.Color
 		}
@@ -3725,6 +3739,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 	case *object.LineObject:
 		po.Kind = preview.ObjectTypeLine
 		po.LineDiagonal = v.Diagonal()
+		po.DashPattern = v.DashPattern()
 		po.Border = v.Border()
 		// Ensure non-diagonal lines have at least the border width in their
 		// thin dimension. C# HTMLExportLayers.GetLayerPicture does:
@@ -3764,15 +3779,14 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		po.Kind = preview.ObjectTypeShape
 		po.ShapeKind = int(v.Shape())
 		po.ShapeCurve = v.Curve()
+		po.DashPattern = v.DashPattern()
 		po.Border = v.Border()
 		if f, ok := v.Fill().(*style.SolidFill); ok {
 			po.FillColor = f.Color
-		} else if _, ok := v.Fill().(*style.TextureFill); ok {
-			// TextureFill: store the fill on PolyFill so RenderGenericPNG can use
-			// makeFillImage to draw the tiled texture. C# ref: ShapeObject.Draw()
-			// calls Fill.Draw(e, rect) which uses TextureBrush(image, WrapMode).
+		} else {
+			// The exporters draw the other fills with makeFillImage.
+			// C# ref: ShapeObject.Draw() uses Fill.CreateBrush for them.
 			po.PolyFill = v.Fill()
-			po.FillColor = color.RGBA{}
 		}
 
 	case *object.PictureObject:
@@ -4041,6 +4055,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		// Render the physical table layout as a grid of text PreparedObjects.
 		po.Kind = preview.ObjectTypeShape
 		po.ShapeKind = 0
+		po.NoOutline = true
 		// The individual cells will be emitted below via populateAdvMatrixCells.
 
 	case *object.RFIDLabel:
@@ -4141,6 +4156,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		// Mirrors C# CrossViewObject which inherits TableBase (a breakable table).
 		po.Kind = preview.ObjectTypeShape
 		po.ShapeKind = 0 // Rectangle
+		po.NoOutline = true
 		po.Border = v.Border()
 		if f, ok := v.Fill().(*style.SolidFill); ok {
 			po.FillColor = f.Color
@@ -4183,15 +4199,12 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 // If the expression evaluates successfully the result is returned as a string;
 // otherwise the raw default value is shown.
 func (e *ReportEngine) evalGaugeText(expr string, defaultVal float64) string {
-	if expr == "" {
-		return fmt.Sprintf("%g", defaultVal)
-	}
-	if e.report != nil {
+	if expr != "" && e.report != nil {
 		if result, err := e.report.Calc(expr); err == nil {
-			return fmt.Sprintf("%v", result)
+			return format.ToText(result)
 		}
 	}
-	return fmt.Sprintf("%g", defaultVal)
+	return format.ToText(defaultVal)
 }
 
 // evalGaugeValue evaluates the gauge Expression and updates SetValue if successful.

@@ -4,7 +4,7 @@ package image
 
 import (
 	"bytes"
-	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -60,6 +60,10 @@ const textRenderTypeHtmlParagraph = 2
 // DefaultDPI is the output resolution used when converting pixel coordinates
 // to image pixels. 96 dpi matches the internal unit system.
 const DefaultDPI = 96
+
+// ErrImageTooLarge is returned by Export when the combined image of the selected
+// pages is larger than MaxCombinedPixels.
+var ErrImageTooLarge = errors.New("image export: the combined image is too large")
 
 // Exporter renders each PreparedPage as an image in the configured format.
 // Supported formats: PNG, JPEG, GIF, BMP, TIFF.
@@ -123,6 +127,12 @@ type Exporter struct {
 	// SeparateFiles is false. Default is 0.
 	// Mirrors C# ImageExport.PaddingNonSeparatePages (ImageExport.cs line 208).
 	PaddingNonSeparatePages int
+
+	// MaxCombinedPixels limits the size (width × height) of the image that combines
+	// several pages when SeparateFiles is false. A larger one is not rendered:
+	// Export returns ErrImageTooLarge. An export of one page is not limited.
+	// Default is 0: no limit.
+	MaxCombinedPixels int
 
 	// Scale is a multiplier applied to all coordinates. Default is 1.0.
 	// When ResolutionX/ResolutionY differ from DefaultDPI (96), the effective
@@ -203,20 +213,38 @@ func (e *Exporter) Start() error {
 	if n := len(e.Pages()); n > 1 && e.SeparateFiles && !multiFrame && e.PageWriter == nil {
 		return fmt.Errorf("image export: %d pages cannot be written as separate images to one writer: "+
 			"set PageWriter, set SeparateFiles=false to combine the pages, or select one page with PageRange", n)
+	} else if n > 1 && !e.SeparateFiles && !multiFrame && e.MaxCombinedPixels > 0 {
+		// Same size as in stitchPages.
+		maxW, totalH := 0, 0
+		for _, idx := range e.Pages() {
+			w, h := e.pageSize(e.pp.GetPage(idx))
+			maxW = max(maxW, w)
+			totalH += h + 2*max(e.PaddingNonSeparatePages, 0)
+		}
+		if float64(maxW)*float64(totalH) > float64(e.MaxCombinedPixels) {
+			return fmt.Errorf("%w: %d pages make %d x %d pixels, the limit is %d pixels: select fewer pages",
+				ErrImageTooLarge, n, maxW, totalH, e.MaxCombinedPixels)
+		}
 	}
 	return nil
 }
 
-// ExportPageBegin creates a new blank RGBA canvas for the page.
-func (e *Exporter) ExportPageBegin(pg *preview.PreparedPage) error {
-	w := e.scaled(int(pg.Width))
-	h := e.scaled(int(pg.Height))
+// pageSize returns the size of the canvas for pg in output pixels.
+func (e *Exporter) pageSize(pg *preview.PreparedPage) (w, h int) {
+	w = e.scaled(int(pg.Width))
+	h = e.scaled(int(pg.Height))
 	if w <= 0 {
 		w = 794 // A4 width at 96 dpi
 	}
 	if h <= 0 {
 		h = 1123 // A4 height at 96 dpi
 	}
+	return w, h
+}
+
+// ExportPageBegin creates a new blank RGBA canvas for the page.
+func (e *Exporter) ExportPageBegin(pg *preview.PreparedPage) error {
+	w, h := e.pageSize(pg)
 	e.curPage = image.NewRGBA(image.Rect(0, 0, w, h))
 	// Fill with background color.
 	draw.Draw(e.curPage, e.curPage.Bounds(), &image.Uniform{e.BackgroundColor}, image.Point{}, draw.Src)
@@ -606,7 +634,7 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, bandTop float32) {
 			} else if !bounds.Empty() && fc.A > 0 {
 				draw.Draw(e.curPage, bounds, &image.Uniform{fc}, image.Point{}, draw.Over)
 			}
-			for i := 0; i < shapePenW; i++ {
+			for i := 0; i < shapePenW && !obj.NoOutline; i++ {
 				e.drawRect(image.Rect(x+i, y+i, x+w-i, y+h-i), shapeColor)
 			}
 		}
@@ -945,18 +973,11 @@ func (e *Exporter) renderHtmlText(obj preview.PreparedObject, x, y, w, h int, fo
 	}
 }
 
-// drawBackgroundCSS draws the picture of a gradient, glass or texture fill in r.
-// The engine renders such fills once, into the data URI of a CSS background
-// (PreparedObject.BackgroundCSS), so this shows the same as the HTML exporter:
-// the picture at its own size, cropped to r. CSS without a picture is ignored.
+// drawBackgroundCSS draws the picture of a gradient, glass or texture fill in r
+// (see export.BackgroundImage) at its own size, cropped to r.
 func (e *Exporter) drawBackgroundCSS(css string, r image.Rectangle) {
-	_, data, ok := strings.Cut(css, ";base64,")
-	if !ok || r.Intersect(e.curPage.Bounds()).Empty() {
-		return
-	}
-	data, _, _ = strings.Cut(data, "'")
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
+	raw := export.BackgroundImage(css)
+	if raw == nil || r.Intersect(e.curPage.Bounds()).Empty() {
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
@@ -1639,27 +1660,63 @@ func (e *Exporter) encodeImage(w io.Writer, img *image.RGBA) error {
 	}
 }
 
-// encodeMultiFrameTIFF writes all frames as a multi-page TIFF.
-// Go's standard tiff encoder does not natively support multi-frame TIFF writing
-// (frames can only be appended via the IFD chain), so we concatenate frames
-// by writing each as a separate TIFF in-memory and streaming them in sequence.
-// This produces independently-decodable pages. True multi-IFD TIFF would require
-// a lower-level encoder; the current approach is compatible with all readers
-// that support multi-file TIFF.
+// encodeMultiFrameTIFF writes all frames as one multi-page TIFF. The tiff package
+// encodes single images only: each frame is encoded on its own, then its pixel
+// data and its image file directory (IFD) are appended to one file, with the
+// offsets adjusted and the IFDs chained.
 //
 // Mirrors C# ImageExport.SaveImage multiFrameTiff path (ImageExport.cs line 383).
 func (e *Exporter) encodeMultiFrameTIFF(w io.Writer, frames []*image.RGBA) error {
-	opts := &tiff.Options{Compression: tiff.Deflate, Predictor: true}
+	const (
+		headerLen       = 8 // byte order, magic number, offset of the first IFD
+		entryLen        = 12
+		tagStripOffsets = 273
+	)
+	// Bytes per value of the field types that the tiff package writes.
+	typeSize := map[uint16]uint32{3: 2, 4: 4, 5: 8} // SHORT, LONG, RATIONAL
+	le := binary.LittleEndian
+
+	out := []byte("II*\x00\x00\x00\x00\x00")
+	link := 4 // position of the offset of the next IFD
 	for _, frame := range frames {
 		var src image.Image = frame
 		if e.MonochromeTiff {
 			src = convertToGray(frame)
 		}
-		if err := tiff.Encode(w, src, opts); err != nil {
+		var buf bytes.Buffer
+		if err := tiff.Encode(&buf, src, &tiff.Options{Compression: tiff.Deflate, Predictor: true}); err != nil {
 			return fmt.Errorf("image export: TIFF frame encode: %w", err)
 		}
+		data := buf.Bytes()
+		if len(out)+len(data) >= math.MaxUint32 {
+			return errors.New("image export: multi-frame TIFF is larger than 4 GB")
+		}
+		oldIFD := le.Uint32(data[4:])
+
+		strip := uint32(len(out)) // each frame has one strip
+		out = append(out, data[headerLen:oldIFD]...)
+		if len(out)%2 != 0 {
+			out = append(out, 0) // an IFD starts on a word boundary
+		}
+		newIFD := uint32(len(out))
+		out = append(out, data[oldIFD:]...)
+		le.PutUint32(out[link:], newIFD)
+
+		entries := out[newIFD+2:]
+		count := int(le.Uint16(out[newIFD:]))
+		for i := range count {
+			entry := entries[i*entryLen:][:entryLen]
+			if le.Uint16(entry) == tagStripOffsets {
+				le.PutUint32(entry[8:], strip)
+			} else if typeSize[le.Uint16(entry[2:])]*le.Uint32(entry[4:]) > 4 {
+				// The value does not fit in the entry: this is its offset.
+				le.PutUint32(entry[8:], le.Uint32(entry[8:])-oldIFD+newIFD)
+			}
+		}
+		link = int(newIFD) + 2 + count*entryLen
 	}
-	return nil
+	_, err := w.Write(out)
+	return err
 }
 
 // stitchPages combines multiple page canvases vertically into one image.
@@ -1957,7 +2014,7 @@ func RenderObjectPNG(obj preview.PreparedObject) ([]byte, error) {
 	// Render without rotation at origin; we'll rotate the canvas after.
 	renderObj := obj
 	renderObj.Angle = 0
-	renderObj.BackgroundCSS = "" // must not rotate with the text; HTML output leaves it out
+	renderObj.BackgroundCSS = "" // must not rotate with the text; the HTML exporter draws it in a layer below
 	renderObj.Left = 0
 	renderObj.Top = 0
 	renderObj.Width = float32(renderW)
@@ -2391,6 +2448,26 @@ func makeFillImage(fill style.Fill, bounds image.Rectangle) image.Image {
 	default:
 		return nil
 	}
+}
+
+// RenderFillPNG renders fill into a PNG of w×h pixels, for exporters that cannot
+// draw gradient, hatch and texture fills themselves. It returns nil when the fill
+// has no visible output.
+func RenderFillPNG(fill style.Fill, w, h int) []byte {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, w, h))
+	src := makeFillImage(fill, canvas.Bounds())
+	if t, ok := src.(*image.RGBA); src == nil || ok && t == nil {
+		return nil
+	}
+	draw.Draw(canvas, canvas.Bounds(), src, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, canvas); err != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 // makeTextureFillImage creates a texture-filled image matching C#

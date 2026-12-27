@@ -134,13 +134,6 @@ func TestExporter_NilPages(t *testing.T) {
 	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // TestExporter_PictureObject verifies that an ObjectTypePicture with a
 // PNG blob in the BlobStore is embedded in the PDF without error.
 func TestExporter_PictureObject(t *testing.T) {

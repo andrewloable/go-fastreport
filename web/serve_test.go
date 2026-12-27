@@ -9,12 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/preview"
 )
 
 func TestServe_FailingExport(t *testing.T) {
 	rec := httptest.NewRecorder()
-	serve(rec, httptest.NewRequest("GET", "/", nil), "application/pdf", "a.pdf", nil, func(w io.Writer) error {
+	serve(rec, httptest.NewRequest("GET", "/", nil), "application/pdf", "a.pdf", nil, &export.ExportBase{}, func(w io.Writer) error {
 		_, _ = io.WriteString(w, "%PDF-partial")
 		return errors.New("secret dsn")
 	})
@@ -24,15 +25,15 @@ func TestServe_FailingExport(t *testing.T) {
 func TestHandlers_FailingExport_NoDetails(t *testing.T) {
 	opts := HandlerOptions{Disposition: "attachment", Filename: "a"}
 	for name, h := range map[string]http.Handler{
-		"HTMLHandler":  HTMLHandler(preview.New()),
-		"PDFHandler":   PDFHandler(preview.New(), "a.pdf"),
-		"ImageHandler": ImageHandler(preview.New()),
-		"html":         NewHandler(preview.New(), FormatHTML, opts),
-		"pdf":          NewHandler(preview.New(), FormatPDF, opts),
-		"image":        NewHandler(preview.New(), FormatImage, opts),
+		"HTMLHandler":  HTMLHandler(nil),
+		"PDFHandler":   PDFHandler(nil, "a.pdf"),
+		"ImageHandler": ImageHandler(nil),
+		"html":         NewHandler(nil, FormatHTML, opts),
+		"pdf":          NewHandler(nil, FormatPDF, opts),
+		"image":        NewHandler(nil, FormatImage, opts),
 	} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/?pages=secret", nil))
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 		checkFailure(t, name, rec)
 	}
 }

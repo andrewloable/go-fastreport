@@ -1,8 +1,10 @@
 package expr
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 //
 //	IIF(condition, trueVal, falseVal) – conditional expression
 //	Format(value, pattern)           – format.NetFormat: "0.00", "N2", "%.2f"
+//	Format("{0:pattern}", args...)   – format.CompositeFormat, as C# String.Format
 //	DateDiff(date1, date2, unit)     – date difference (unit: "days","hours","minutes","seconds")
 //	Str(value)                       – convert to string
 //	Int(value)                       – convert to int
@@ -29,7 +32,7 @@ import (
 func BuiltinFunctions() map[string]any {
 	return map[string]any{
 		"IIF":       iif,
-		"Format":    format.NetFormat,
+		"Format":    formatValue,
 		"DateDiff":  dateDiff,
 		"Str":       str,
 		"Int":       toInt,
@@ -39,6 +42,25 @@ func BuiltinFunctions() map[string]any {
 		"Lower":     strings.ToLower,
 		"Substring": substring,
 	}
+}
+
+// placeholderRE matches the start of a C# format item, "{0".
+var placeholderRE = regexp.MustCompile(`\{\d`)
+
+// formatValue implements Format in both argument orders. It is the C# form when
+// the first argument is a string that contains a format item.
+func formatValue(args ...any) (string, error) {
+	if len(args) > 0 {
+		if layout, ok := args[0].(string); ok && placeholderRE.MatchString(layout) {
+			return format.CompositeFormat(layout, args[1:]...)
+		}
+	}
+	if len(args) == 2 {
+		if pattern, ok := args[1].(string); ok {
+			return format.NetFormat(args[0], pattern), nil
+		}
+	}
+	return "", errors.New(`Format needs (value, pattern) or ("{0:pattern}", values...)`)
 }
 
 // iif implements a conditional expression: IIF(condition, trueVal, falseVal).

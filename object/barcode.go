@@ -1,8 +1,7 @@
 package object
 
 import (
-	"fmt"
-
+	"github.com/andrewloable/go-fastreport/format"
 	"github.com/andrewloable/go-fastreport/report"
 )
 
@@ -422,13 +421,5 @@ func (z *ZipCodeObject) GetData(calc func(string) (any, error)) {
 
 // toString converts an arbitrary value to its string representation.
 func toString(v any) string {
-	if v == nil {
-		return ""
-	}
-	switch s := v.(type) {
-	case string:
-		return s
-	default:
-		return fmt.Sprintf("%v", v)
-	}
+	return format.ToText(v)
 }

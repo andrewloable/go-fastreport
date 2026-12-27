@@ -142,6 +142,8 @@ type fpxObject struct {
 	NotExportable            bool
 	IgnoreForRowSnap         bool
 	Value                    any
+	NoOutline                bool
+	DashPattern              []float32
 }
 
 type fpxBookmark struct {
@@ -378,6 +380,8 @@ func encodeObjects(objs []PreparedObject) []fpxObject {
 			NotExportable:            o.NotExportable,
 			IgnoreForRowSnap:         o.IgnoreForRowSnap,
 			Value:                    o.Value,
+			NoOutline:                o.NoOutline,
+			DashPattern:              o.DashPattern,
 		}
 	}
 	return out
@@ -584,6 +588,8 @@ func decodeObjects(src []fpxObject) []PreparedObject {
 			NotExportable:            fo.NotExportable,
 			IgnoreForRowSnap:         fo.IgnoreForRowSnap,
 			Value:                    fo.Value,
+			NoOutline:                fo.NoOutline,
+			DashPattern:              fo.DashPattern,
 		}
 	}
 	return out

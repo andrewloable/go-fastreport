@@ -719,7 +719,8 @@ Available formats:
 | `format.GeneralFormat` | default `fmt`-style rendering |
 
 The `Format(...)` expression function does the same job inline:
-`[Format([Orders.Amount], "0.00")]`.
+`[Format([Orders.Amount], "0.00")]`. It also takes the C# argument order:
+`[Format("{0:N2} of {1:N2}", [Orders.Paid], [Orders.Amount])]`.
 
 `format.SetLocale("de-DE")` changes separators globally.
 
@@ -795,7 +796,16 @@ err := exp.Export(r.PreparedPages(), nil)
 ```
 
 The image handlers of the `web` package return one PNG with all selected pages
-combined; `?pages=2` selects a single page.
+combined; `?pages=2` selects a single page. The combined image is limited to
+`web.DefaultMaxImagePixels` (50 million pixels, about 55 A4 pages at 96 dpi),
+because the server holds it in memory: a request for more pages gets status 400,
+also when it has no `?pages=`. A single page is never limited. Set another limit
+with the option `web.WithMaxImagePixels(n)` (0 = no limit); for the exporter
+itself it is `MaxCombinedPixels`, which has no limit by default.
+
+All `web` handlers reply with status 400 to a malformed `?pages=` value. A
+`HandlerOptions.ErrorHandler` recognises both cases with
+`errors.Is(err, web.ErrBadRequest)`.
 
 The HTML exporter writes HTML objects, text objects with HTML tags and SVG
 objects unchanged, as FastReport .NET does. When such texts can contain data you
@@ -926,16 +936,18 @@ run.
   set class fields, which texts show as `[field]`), `BeforePrint` handlers of
   matrix cells (the cell's `Text`, and `Fill` and `Visible` of shapes in it), and
   functions used as a sort key in a group. Common `ManualBuild` table loops are
-  recognised. Methods must be `private`; statements are assignments, `if`,
-  `return` and `List`/`Hashtable` `Add`. Everything else is skipped without an
-  error: other events and objects, loops, `+=`, and VB. Do not use `else`: its
-  block runs whatever the condition. Port such logic to
+  recognised. Statements are assignments (also `+=`, `-=`, `*=`, `/=`, `++`,
+  `--`), `if`/`else`, `return` and `List`/`Hashtable` `Add`. Everything else is
+  skipped without an error: other events and objects, and VB. Loops do not
+  repeat: their body runs once. Port such logic to
   `r.RegisterFunction`, the `OnStartReport` / `OnFinishReport` callbacks or
   `TableObject.ManualBuild`.
 - **Interactive features are inert.** Drill-down, hyperlink navigation, and
   dialog pages exist in the object model but there is no preview UI.
 - **PDF image resampling.** `ImageDpi` and `JpegQuality` are stored for
   compatibility; images are embedded as-is.
+- **SVG objects and maps are not drawn in PDF and image output.** `SVGObject` shows
+  only in HTML and SVG; `MapObject` is not drawn by any exporter.
 - **CSV and XLSX are grid approximations.** Objects are grouped into rows by Y
   coordinate and columns by X; complex layouts do not round-trip exactly.
 

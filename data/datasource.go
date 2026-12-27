@@ -422,6 +422,11 @@ func sortKey(v any) (int, any) {
 	return sortText, fmt.Sprint(v)
 }
 
+// CompareValues compares two values of arbitrary type in the order in which data
+// sources sort them: nil, booleans, numbers, times, text. The result is negative
+// when a sorts before b, zero when they are equal, and positive otherwise.
+func CompareValues(a, b any) int { return compareAny(a, b) }
+
 // compareAny compares two values of arbitrary type. Values of different groups
 // (see sortKey) are ordered by group, never by their text: comparing 9 and 10 as
 // numbers but both with "1a" as text would give 9 < 10 < "1a" < 9, and a sort

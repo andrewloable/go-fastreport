@@ -145,13 +145,13 @@ func TestInit_NoHeader(t *testing.T) {
 	if len(cols) != 2 {
 		t.Fatalf("cols len = %d, want 2", len(cols))
 	}
-	if cols[0].Name != "col0" || cols[1].Name != "col1" {
+	if cols[0].Name != "Field0" || cols[1].Name != "Field1" {
 		t.Errorf("col names = %v", cols)
 	}
 	_ = ds.First()
-	v, _ := ds.GetValue("col1")
+	v, _ := ds.GetValue("Field1")
 	if v != "Alice" {
-		t.Errorf("col1 = %v, want Alice", v)
+		t.Errorf("Field1 = %v, want Alice", v)
 	}
 }
 

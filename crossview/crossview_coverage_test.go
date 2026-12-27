@@ -1123,9 +1123,6 @@ func TestAggregateAdd_IntPlusFloat64(t *testing.T) {
 
 func TestAggregateAdd_Int64PlusInt(t *testing.T) {
 	// First value is int64, second is int.
-	// aggregateAdd switches on v2's type. v2=int(50) → case int branch.
-	// In the int case: v1=int64(100) doesn't match int or float64, so returns val=50.
-	// This tests the "type mismatch fallback" path in the int case of aggregateAdd.
 	src := crossview.NewSliceCubeSource()
 	src.AddXAxisField("Cat")
 	src.AddYAxisField("Region")
@@ -1135,9 +1132,8 @@ func TestAggregateAdd_Int64PlusInt(t *testing.T) {
 	src.Build()
 
 	mc := src.GetMeasureCell(0, 0)
-	// Due to type mismatch in aggregateAdd (v1=int64, v2=int), result is just int(50).
-	if mc.Text != "50" {
-		t.Errorf("aggregateAdd int64+int type mismatch: got %q, want 50", mc.Text)
+	if mc.Text != "150" {
+		t.Errorf("aggregateAdd int64+int: got %q, want 150", mc.Text)
 	}
 }
 

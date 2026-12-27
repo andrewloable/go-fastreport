@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/base64"
 	"fmt"
 	"image/color"
 	"math"
@@ -106,6 +107,24 @@ func SafeURL(value string) string {
 		return value
 	}
 	return ""
+}
+
+// BackgroundImage returns the encoded picture (PNG) of a BackgroundCSS value, or
+// nil if css holds none. The engine renders gradient, glass and texture fills
+// once, at the size of the object, into the data URI of a CSS background; HTML
+// uses the CSS, the other exporters draw this picture from the object's top left
+// corner, cropped to the object.
+func BackgroundImage(css string) []byte {
+	_, data, ok := strings.Cut(css, ";base64,")
+	if !ok {
+		return nil
+	}
+	data, _, _ = strings.Cut(data, "'")
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // CSSFontName returns name with only the characters that are harmless in a CSS

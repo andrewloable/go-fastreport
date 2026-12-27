@@ -330,8 +330,8 @@ func TestCSVExporter_RTFObject_IncludedAsText(t *testing.T) {
 		},
 	})
 	out := exportCSV(t, pp, func(e *csvexp.Exporter) { e.HeaderRow = false })
-	if !strings.Contains(out, `{\rtf1 Hello}`) {
-		t.Errorf("RTF object: expected raw RTF text, got %q", out)
+	if out != "Hello\n" {
+		t.Errorf("RTF object: expected the text without RTF codes, got %q", out)
 	}
 }
 

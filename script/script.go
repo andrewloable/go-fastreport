@@ -8,9 +8,11 @@ package script
 
 import (
 	"image/color"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/andrewloable/go-fastreport/format"
 	"github.com/andrewloable/go-fastreport/style"
 )
 
@@ -72,225 +74,114 @@ type Script struct {
 // ParseScript parses a C# script text and returns a Script containing compiled
 // methods and shared class-level state. Unrecognised statements are silently skipped.
 func ParseScript(scriptText string) (*Script, error) {
-	// Build the shared class state from class-level field declarations.
-	classState := parseClassFields(scriptText)
-
-	// Merge string array fields into class state.
-	for k, v := range parseClassStringArrays(scriptText) {
-		classState[k] = v
+	s := &Script{
+		Methods:    make(map[string]CompiledMethod),
+		ClassState: make(map[string]interface{}),
 	}
-
-	result := make(map[string]CompiledMethod)
-
-	// Split into lines for line-by-line processing.
-	lines := strings.Split(scriptText, "\n")
-
-	// Find all private void/object/int/string/… Method_Name(…) declarations.
-	// Non-void methods support "return <expr>;" and store their return value
-	// in Context.ReturnValue after the method is invoked.
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		var methodPrefix string
-		for _, pfx := range []string{
-			"private void ",
-			"private object ",
-			"private int ",
-			"private double ",
-			"private decimal ",
-			"private string ",
-			"private bool ",
-		} {
-			if strings.HasPrefix(trimmed, pfx) {
-				methodPrefix = pfx
-				break
-			}
-		}
-		if methodPrefix == "" {
+	tokens := tokenize(scriptText)
+	for i := 0; i < len(tokens); i++ {
+		decl := trimModifiers(tokens[i])
+		if i+1 >= len(tokens) || tokens[i+1] != "{" {
+			addClassField(s.ClassState, decl)
 			continue
 		}
-		// Re-check that it isn't a field declaration (no '(' means it's a field).
-		{
-			rest := strings.TrimPrefix(trimmed, methodPrefix)
-			if !strings.Contains(rest, "(") {
-				continue
-			}
+		// Non-void methods support "return <expr>;" and store their return value
+		// in Context.ReturnValue after the method is invoked.
+		m := methodRE.FindStringSubmatch(decl)
+		if m == nil {
+			continue // namespace, class or property: look inside it
 		}
-		// Extract method name: "private void Cell4_BeforePrint(object sender, EventArgs e)"
-		rest := strings.TrimPrefix(trimmed, methodPrefix)
-		parenIdx := strings.Index(rest, "(")
-		if parenIdx < 0 {
-			continue
-		}
-		methodName := strings.TrimSpace(rest[:parenIdx])
-		if methodName == "" {
-			continue
-		}
-
+		methodName := m[1]
 		// Derive senderName from method name: "Cell4_BeforePrint" → "Cell4".
 		senderName := ""
 		if underIdx := strings.Index(methodName, "_"); underIdx >= 0 {
 			senderName = methodName[:underIdx]
 		}
-
-		// Collect body lines between the matching braces.
-		bodyLines := collectBody(lines, i)
-
-		// Compile the body lines into a closure that references the shared classState.
-		compiled := compileMethod(senderName, bodyLines, classState)
-		result[methodName] = compiled
+		end := blockEnd(tokens, i+1)
+		s.Methods[methodName] = compileMethod(senderName, tokens[i+2:end], s.ClassState)
+		i = end
 	}
-
-	return &Script{Methods: result, ClassState: classState}, nil
+	return s, nil
 }
 
-// parseClassFields parses class-level primitive field declarations from a C# script.
-// Handles:
-//
-//	private int fieldName;                          → classState["fieldName"] = 0.0
-//	private List<T> fieldName = new List<T>();      → classState["fieldName"] = []interface{}{}
-//
-// These are initialised to their zero values so evalExpr can read/write them.
-func parseClassFields(scriptText string) map[string]interface{} {
-	result := make(map[string]interface{})
-	lines := strings.Split(scriptText, "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		// private int fieldName;
-		if strings.HasPrefix(trimmed, "private int ") {
-			rest := strings.TrimPrefix(trimmed, "private int ")
-			// Strip any initialiser or semicolon.
-			if semi := strings.Index(rest, ";"); semi >= 0 {
-				rest = rest[:semi]
-			}
-			if eq := strings.Index(rest, "="); eq >= 0 {
-				rest = rest[:eq]
-			}
-			name := strings.TrimSpace(rest)
-			if name != "" && !strings.Contains(name, " ") {
-				result[name] = float64(0)
-			}
-		}
-		// private Hashtable fieldName = new Hashtable();
-		if strings.HasPrefix(trimmed, "private Hashtable ") {
-			rest := strings.TrimPrefix(trimmed, "private Hashtable ")
-			if eq := strings.Index(rest, "="); eq >= 0 {
-				rest = rest[:eq]
-			}
-			if semi := strings.Index(rest, ";"); semi >= 0 {
-				rest = rest[:semi]
-			}
-			name := strings.TrimSpace(rest)
-			if name != "" && !strings.Contains(name, " ") {
-				result[name] = map[string]interface{}{}
-			}
-		}
-		// private List<T> fieldName = new List<T>();
-		if strings.HasPrefix(trimmed, "private List<") {
-			// Extract field name: after "> " to "="
-			gtIdx := strings.Index(trimmed, ">")
-			if gtIdx < 0 {
-				continue
-			}
-			rest := strings.TrimSpace(trimmed[gtIdx+1:])
-			if eq := strings.Index(rest, "="); eq >= 0 {
-				rest = rest[:eq]
-			}
-			if semi := strings.Index(rest, ";"); semi >= 0 {
-				rest = rest[:semi]
-			}
-			name := strings.TrimSpace(rest)
-			if name != "" && !strings.Contains(name, " ") {
-				result[name] = []interface{}{}
-			}
+// methodRE matches a method declaration without its modifiers: "<type> Name(…)".
+var methodRE = regexp.MustCompile(`^[\w.]+(?:\s*<.*>)?[\[\]?,\s]*\s(\w+)\s*\(`)
+
+// trimModifiers removes the leading modifiers of a class member declaration.
+func trimModifiers(decl string) string {
+	for {
+		word, rest, _ := strings.Cut(decl, " ")
+		switch word {
+		case "public", "private", "protected", "internal", "static", "virtual",
+			"override", "sealed", "new", "readonly", "const", "async":
+			decl = rest
+		default:
+			return decl
 		}
 	}
-	return result
 }
 
-// parseClassStringArrays extracts class-level private string[] field declarations
-// from a C# script text and returns them as a map of variable name → string slice.
-// Handles declarations like:
+// addClassField adds a class-level field declaration to state, initialised to
+// a zero value so that evalExpr can read and write it. Handles:
 //
-//	private string[] monthNames = new string[] { "Jan", "Feb", ... };
-func parseClassStringArrays(scriptText string) map[string][]string {
-	result := make(map[string][]string)
-	lines := strings.Split(scriptText, "\n")
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(trimmed, "private string[]") {
-			continue
-		}
-		// Collect lines until the closing "};" to handle multi-line declarations.
-		var buf strings.Builder
-		for j := i; j < len(lines); j++ {
-			buf.WriteString(lines[j])
-			if strings.Contains(lines[j], "};") {
-				break
-			}
-		}
-		full := strings.TrimSpace(buf.String())
-		rest := strings.TrimSpace(strings.TrimPrefix(full, "private string[]"))
-		eqIdx := strings.Index(rest, "=")
-		if eqIdx < 0 {
-			continue
-		}
-		varName := strings.TrimSpace(rest[:eqIdx])
-		valPart := rest[eqIdx+1:]
-		braceOpen := strings.Index(valPart, "{")
-		braceClose := strings.LastIndex(valPart, "}")
-		if braceOpen < 0 || braceClose < 0 {
-			continue
-		}
-		inner := valPart[braceOpen+1 : braceClose]
+//	int fieldName;                                → 0.0 (every numeric type)
+//	Hashtable fieldName = new Hashtable();        → map[string]interface{}{}
+//	List<T> fieldName = new List<T>();            → []interface{}{}
+//	string[] fieldName = new string[] { "Jan" };  → []string{"Jan"}
+func addClassField(state map[string]interface{}, decl string) {
+	left, init, _ := strings.Cut(strings.TrimSuffix(decl, ";"), "=")
+	left = strings.TrimSpace(left)
+	space := strings.LastIndex(left, " ")
+	if space < 0 {
+		return
+	}
+	typ, name := strings.TrimSpace(left[:space]), left[space+1:]
+	switch {
+	case typ == "int" || typ == "long" || typ == "decimal" || typ == "double" || typ == "float":
+		state[name] = float64(0)
+	case typ == "Hashtable":
+		state[name] = map[string]interface{}{}
+	case strings.HasPrefix(typ, "List<"):
+		state[name] = []interface{}{}
+	case typ == "string[]":
 		var arr []string
-		for _, item := range strings.Split(inner, ",") {
-			item = strings.TrimSpace(strings.Join(strings.Fields(item), " "))
-			if strings.HasPrefix(item, "\"") && strings.HasSuffix(item, "\"") {
-				arr = append(arr, item[1:len(item)-1])
+		for i := 0; i < len(init); i++ {
+			if end := literalEnd(init, i); end > i {
+				if init[i] == '"' {
+					arr = append(arr, init[i+1:end-1])
+				}
+				i = end - 1
 			}
 		}
 		if len(arr) > 0 {
-			result[varName] = arr
+			state[name] = arr
 		}
 	}
-	return result
 }
 
-// collectBody finds the opening '{' after line i and collects all lines until
-// the matching closing '}', returning the inner lines (excluding the braces).
-func collectBody(lines []string, methodLine int) []string {
+// blockEnd returns the index of the "}" that closes the "{" at tokens[open],
+// or len(tokens) if there is none.
+func blockEnd(tokens []string, open int) int {
 	depth := 0
-	inBody := false
-	var body []string
-
-	for i := methodLine; i < len(lines); i++ {
-		line := lines[i]
-		for _, ch := range line {
-			if ch == '{' {
-				depth++
-				if depth == 1 {
-					inBody = true
-				}
-			} else if ch == '}' {
-				depth--
-				if depth == 0 && inBody {
-					return body
-				}
+	for i := open; i < len(tokens); i++ {
+		switch tokens[i] {
+		case "{":
+			depth++
+		case "}":
+			if depth--; depth == 0 {
+				return i
 			}
 		}
-		if inBody && depth > 0 {
-			body = append(body, line)
-		}
 	}
-	return body
+	return len(tokens)
 }
 
-// compileMethod turns a slice of C# body lines into a CompiledMethod closure.
-// classState is a reference to the shared Script.ClassState map; the closure
-// captures it so class-level variables persist across method calls.
-func compileMethod(senderName string, bodyLines []string, classState map[string]interface{}) CompiledMethod {
-	// Pre-parse the lines into a list of statements.
-	stmts := parseStatements(senderName, bodyLines)
+// compileMethod turns the statement tokens of a method body into a
+// CompiledMethod closure. classState is a reference to the shared
+// Script.ClassState map; the closure captures it so class-level variables
+// persist across method calls.
+func compileMethod(senderName string, body []string, classState map[string]interface{}) CompiledMethod {
+	stmts := parseStatements(body)
 
 	return func(ctx *Context) {
 		// Make sure senderName is set in context.
@@ -307,17 +198,181 @@ func compileMethod(senderName string, bodyLines []string, classState map[string]
 	}
 }
 
+// ── Tokenizer ────────────────────────────────────────────────────────────────
+
+// tokenize splits C# source into statement-level tokens, whatever its line
+// layout: "{", "}", "else", the head of a statement with a condition
+// ("if (a > b)"), a declaration in front of a "{", and complete statements
+// with their ";". Comments and preprocessor lines are removed, and white space
+// outside string literals is reduced to one space.
+func tokenize(src string) []string {
+	var tokens []string
+	var cur strings.Builder
+	depth := 0         // nesting of (), [] and of {} inside an expression
+	assigned := false  // cur has a top-level "=": a "{" starts an initialiser
+	lineStart := true  // only white space since the last newline
+	pendingSp := false // white space seen since the last character of cur
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+		}
+		cur.Reset()
+		depth, assigned, pendingSp = 0, false, false
+	}
+	add := func(text string) {
+		if pendingSp && cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		pendingSp = false
+		cur.WriteString(text)
+	}
+
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			pendingSp = true
+			lineStart = lineStart || c == '\n'
+			continue
+		}
+		if strings.HasPrefix(src[i:], "//") || (c == '#' && lineStart) {
+			n := strings.IndexByte(src[i:], '\n')
+			if n < 0 {
+				break
+			}
+			i += n - 1
+			continue
+		}
+		if strings.HasPrefix(src[i:], "/*") {
+			n := strings.Index(src[i+2:], "*/")
+			if n < 0 {
+				break
+			}
+			i += n + 3
+			pendingSp = true
+			continue
+		}
+		lineStart = false
+		if cur.String() == "else" && (pendingSp || !isWordByte(c)) {
+			flush()
+		}
+		if end := literalEnd(src, i); end > i {
+			add(src[i:end])
+			i = end - 1
+			continue
+		}
+
+		switch c {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth = max(depth-1, 0)
+			if depth == 0 && c == ')' && isConditionHead(cur.String()) {
+				add(")")
+				flush()
+				continue
+			}
+		case '{':
+			if depth == 0 && !assigned && !strings.HasSuffix(cur.String(), "=>") {
+				flush()
+				tokens = append(tokens, "{")
+				continue
+			}
+			depth++
+		case '}':
+			if depth == 0 {
+				flush()
+				tokens = append(tokens, "}")
+				continue
+			}
+			depth--
+		case '=':
+			assigned = assigned || depth == 0
+		case ';':
+			if depth == 0 {
+				pendingSp = false
+				add(";")
+				flush()
+				continue
+			}
+		}
+		add(string(src[i : i+1]))
+	}
+	flush()
+	return tokens
+}
+
+// isConditionHead reports whether text is a keyword and its condition, after
+// which a statement follows: "if (a > b".
+func isConditionHead(text string) bool {
+	word, _, _ := strings.Cut(text, "(")
+	switch strings.TrimSpace(word) {
+	case "if", "for", "foreach", "while", "switch", "using", "lock", "catch":
+		return true
+	}
+	return false
+}
+
+// isWordByte reports whether c can be part of an identifier.
+func isWordByte(c byte) bool {
+	return c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+// literalEnd returns the index after the string or character literal that
+// starts at s[i], or i if none starts there.
+func literalEnd(s string, i int) int {
+	j, verbatim := i, false
+	for j < len(s) && j < i+2 && (s[j] == '@' || s[j] == '$') {
+		verbatim = verbatim || s[j] == '@'
+		j++
+	}
+	if j >= len(s) || (s[j] != '"' && (s[j] != '\'' || j > i)) {
+		return i
+	}
+	quote := s[j]
+	for j++; j < len(s); j++ {
+		switch {
+		case s[j] == quote && verbatim && j+1 < len(s) && s[j+1] == quote:
+			j++
+		case s[j] == quote:
+			return j + 1
+		case s[j] == '\\' && !verbatim:
+			j++
+		case s[j] == '\n' && !verbatim:
+			return j // unterminated
+		}
+	}
+	return len(s)
+}
+
+// maskLiterals returns expr with every string and character literal replaced
+// by the same number of letters, so that a search for operators, brackets and
+// separators does not find any inside a literal.
+func maskLiterals(expr string) string {
+	if !strings.ContainsAny(expr, `"'`) {
+		return expr
+	}
+	b := []byte(expr)
+	for i := 0; i < len(b); i++ {
+		if end := literalEnd(expr, i); end > i {
+			for ; i < end; i++ {
+				b[i] = 'x'
+			}
+			i--
+		}
+	}
+	return string(b)
+}
+
 // ── Statement representation ─────────────────────────────────────────────────
 
 type stmtKind int
 
 const (
-	stmtAssign      stmtKind = iota // ObjName.Prop = expr  or  varName = expr
-	stmtVarDecl                     // type varName = expr
-	stmtIfSimple                    // if (cond) stmt
-	stmtIfBlock                     // if (cond) { stmts }
-	stmtMethodCall                  // obj.Method(args)  — void call, no assignment
-	stmtReturn                      // return <expr>
+	stmtAssign     stmtKind = iota // ObjName.Prop = expr  or  varName = expr
+	stmtVarDecl                    // type varName = expr
+	stmtIf                         // if (cond) stmt|{ stmts } [else stmt|{ stmts }]
+	stmtMethodCall                 // obj.Method(args)  — void call, no assignment
+	stmtReturn                     // return <expr>
 )
 
 type statement struct {
@@ -328,9 +383,10 @@ type statement struct {
 	targetProp string // property name or var name
 	valueExpr  string // raw expression text
 
-	// For stmtIfSimple / stmtIfBlock.
+	// For stmtIf.
 	condExpr string
 	thenBody []statement
+	elseBody []statement
 
 	// For stmtMethodCall.
 	method string   // method name (e.g. "Add")
@@ -339,157 +395,54 @@ type statement struct {
 
 // ── Statement parser ─────────────────────────────────────────────────────────
 
-// parseStatements parses a list of C# lines into statement values.
-func parseStatements(senderName string, lines []string) []statement {
+// parseStatements parses all of the given tokens into statement values.
+func parseStatements(tokens []string) []statement {
 	var stmts []statement
-	i := 0
-	for i < len(lines) {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
-			i++
-			continue
-		}
-
-		// return statement.
-		if strings.HasPrefix(trimmed, "return ") || trimmed == "return;" {
-			expr := ""
-			if strings.HasPrefix(trimmed, "return ") {
-				expr = strings.TrimRight(strings.TrimPrefix(trimmed, "return "), ";")
-				expr = strings.TrimSpace(expr)
-			}
-			stmts = append(stmts, statement{kind: stmtReturn, valueExpr: expr})
-			i++
-			continue
-		}
-
-		// if statement.
-		if strings.HasPrefix(trimmed, "if ") || strings.HasPrefix(trimmed, "if(") {
-			stmt, consumed := parseIf(senderName, lines, i)
-			stmts = append(stmts, stmt)
-			i += consumed
-			continue
-		}
-
-		// Variable declaration: "type varName = expr;"
-		if st, ok := tryParseVarDecl(trimmed); ok {
-			stmts = append(stmts, st)
-			i++
-			continue
-		}
-
-		// Assignment: "ObjName.Prop = expr;" or "varName = expr;"
-		if st, ok := tryParseAssign(trimmed); ok {
-			stmts = append(stmts, st)
-			i++
-			continue
-		}
-
-		// Method call statement: "obj.Method(args);"
-		if st, ok := tryParseMethodCall(trimmed); ok {
-			stmts = append(stmts, st)
-			i++
-			continue
-		}
-
-		i++
+	for i := 0; i < len(tokens); {
+		parsed, next := parseStatement(tokens, i)
+		stmts = append(stmts, parsed...)
+		i = next
 	}
 	return stmts
 }
 
-// parseIf parses "if (cond) stmt" or "if (cond) { stmts }".
-// Returns the parsed statement and the number of lines consumed.
-func parseIf(senderName string, lines []string, start int) (statement, int) {
-	trimmed := strings.TrimSpace(lines[start])
+// parseStatement parses the statement or block that starts at tokens[i] and
+// returns the index of the token after it. A block gives all its statements; a
+// statement that is not supported gives none.
+func parseStatement(tokens []string, i int) ([]statement, int) {
+	if i >= len(tokens) {
+		return nil, i
+	}
+	tok := tokens[i]
+	switch {
+	case tok == "{":
+		end := blockEnd(tokens, i)
+		return parseStatements(tokens[i+1 : end]), end + 1
 
-	// Extract condition text between first '(' and matching ')'.
-	condText := ""
-	parenOpen := strings.Index(trimmed, "(")
-	if parenOpen >= 0 {
-		depth := 0
-		condStart := parenOpen
-		for j := parenOpen; j < len(trimmed); j++ {
-			if trimmed[j] == '(' {
-				depth++
-			} else if trimmed[j] == ')' {
-				depth--
-				if depth == 0 {
-					condText = trimmed[condStart+1 : j]
-					break
-				}
-			}
+	case tok == "return;":
+		return []statement{{kind: stmtReturn}}, i + 1
+
+	case strings.HasPrefix(tok, "return ") || strings.HasPrefix(tok, "return("):
+		expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(tok, "return"), ";"))
+		return []statement{{kind: stmtReturn, valueExpr: expr}}, i + 1
+
+	case !strings.HasSuffix(tok, ";"):
+		if !strings.HasSuffix(tok, ")") || !isConditionHead(tok) || strings.TrimSpace(tok[:strings.IndexByte(tok, '(')]) != "if" {
+			return nil, i + 1
+		}
+		stmt := statement{kind: stmtIf, condExpr: tok[strings.IndexByte(tok, '(')+1 : len(tok)-1]}
+		stmt.thenBody, i = parseStatement(tokens, i+1)
+		if i < len(tokens) && tokens[i] == "else" {
+			stmt.elseBody, i = parseStatement(tokens, i+1)
+		}
+		return []statement{stmt}, i
+	}
+	for _, parse := range []func(string) (statement, bool){tryParseVarDecl, tryParseAssign, tryParseMethodCall} {
+		if st, ok := parse(tok); ok {
+			return []statement{st}, i + 1
 		}
 	}
-
-	// Find content after the closing ')' of the condition.
-	afterCond := ""
-	parenClose := strings.LastIndex(trimmed, ")")
-	if parenClose >= 0 && parenClose < len(trimmed)-1 {
-		afterCond = strings.TrimSpace(trimmed[parenClose+1:])
-	}
-
-	// Also check next line for Allman-style brace: "if (cond)\n{".
-	if afterCond == "" && start+1 < len(lines) && strings.TrimSpace(lines[start+1]) == "{" {
-		afterCond = "{"
-	}
-
-	// If the character after ')' is '{', this is a block if.
-	if strings.HasPrefix(afterCond, "{") || afterCond == "{" {
-		// Collect block body.
-		var blockLines []string
-		depth := 0
-		consumed := 0
-		for i := start; i < len(lines); i++ {
-			consumed++
-			for _, ch := range lines[i] {
-				if ch == '{' {
-					depth++
-				} else if ch == '}' {
-					depth--
-					if depth == 0 {
-						goto doneBlock
-					}
-				}
-			}
-			if depth > 0 {
-				blockLines = append(blockLines, lines[i])
-			}
-		}
-	doneBlock:
-		thenStmts := parseStatements(senderName, blockLines)
-		return statement{
-			kind:     stmtIfBlock,
-			condExpr: condText,
-			thenBody: thenStmts,
-		}, consumed
-	}
-
-	// Simple if: inline statement on same line or next line.
-	var thenLine string
-	consumed := 1
-	if afterCond != "" {
-		thenLine = afterCond
-	} else if start+1 < len(lines) {
-		thenLine = strings.TrimSpace(lines[start+1])
-		consumed = 2
-	}
-
-	// Parse the then-statement.
-	var thenStmts []statement
-	if thenLine != "" {
-		if st, ok := tryParseAssign(thenLine); ok {
-			thenStmts = []statement{st}
-		} else if st, ok := tryParseVarDecl(thenLine); ok {
-			thenStmts = []statement{st}
-		} else if st, ok := tryParseMethodCall(thenLine); ok {
-			thenStmts = []statement{st}
-		}
-	}
-
-	return statement{
-		kind:     stmtIfSimple,
-		condExpr: condText,
-		thenBody: thenStmts,
-	}, consumed
+	return nil, i + 1
 }
 
 // tryParseVarDecl tries to parse "type varName = expr;".
@@ -516,21 +469,33 @@ func tryParseVarDecl(line string) (statement, bool) {
 	return statement{}, false
 }
 
-// tryParseAssign tries to parse "ObjName.Prop = expr;" or "varName = expr;".
+// tryParseAssign tries to parse "ObjName.Prop = expr;" or "varName = expr;",
+// also with += -= *= /=, and "x++;" and "x--;".
 func tryParseAssign(line string) (statement, bool) {
-	line = strings.TrimRight(line, ";")
+	line = strings.TrimSpace(strings.TrimRight(line, ";"))
+	for _, op := range []string{"++", "--"} {
+		target, isSuffix := strings.CutSuffix(line, op)
+		if !isSuffix {
+			target = strings.TrimPrefix(line, op)
+		}
+		if target != line {
+			line = target + op[:1] + "= 1"
+			break
+		}
+	}
+	masked := maskLiterals(line)
 	// Find the first '=' not preceded by '<', '>', '!', '='.
 	eqIdx := -1
 	for i := 0; i < len(line); i++ {
-		if line[i] == '=' {
+		if masked[i] == '=' {
 			if i > 0 {
-				prev := line[i-1]
+				prev := masked[i-1]
 				if prev == '<' || prev == '>' || prev == '!' || prev == '=' {
 					continue
 				}
 			}
 			// Skip '==' (look-ahead).
-			if i+1 < len(line) && line[i+1] == '=' {
+			if i+1 < len(line) && masked[i+1] == '=' {
 				i++
 				continue
 			}
@@ -543,6 +508,12 @@ func tryParseAssign(line string) (statement, bool) {
 	}
 	lhs := strings.TrimSpace(line[:eqIdx])
 	rhs := strings.TrimSpace(line[eqIdx+1:])
+	// "target op= value" is "target = target op (value)".
+	if n := len(lhs) - 1; n > 0 && strings.IndexByte("+-*/", lhs[n]) >= 0 && rhs != "" {
+		op := lhs[n:]
+		lhs = strings.TrimSpace(lhs[:n])
+		rhs = lhs + " " + op + " (" + rhs + ")"
+	}
 	if lhs == "" || rhs == "" {
 		return statement{}, false
 	}
@@ -642,11 +613,11 @@ func executeStatement(ctx *Context, stmt statement) (returned bool) {
 			}
 		}
 
-	case stmtIfSimple, stmtIfBlock:
-		cond := evalExpr(ctx, stmt.condExpr)
-		if asBool(cond) {
+	case stmtIf:
+		if asBool(evalExpr(ctx, stmt.condExpr)) {
 			return executeStatements(ctx, stmt.thenBody)
 		}
+		return executeStatements(ctx, stmt.elseBody)
 
 	case stmtMethodCall:
 		// "Add" on List (1 arg) or Hashtable (2 args).
@@ -706,8 +677,9 @@ func splitArgs(args string) []string {
 	var result []string
 	depth := 0
 	start := 0
+	masked := maskLiterals(args)
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		switch masked[i] {
 		case '(', '[':
 			depth++
 		case ')', ']':
@@ -735,7 +707,7 @@ func stripOuterParens(expr string) string {
 		return expr
 	}
 	depth := 0
-	for i, ch := range expr {
+	for i, ch := range []byte(maskLiterals(expr)) {
 		if ch == '(' {
 			depth++
 		} else if ch == ')' {
@@ -887,8 +859,9 @@ func evalExpr(ctx *Context, expr string) interface{} {
 	{
 		depth := 0
 		lastDot := -1
+		masked := maskLiterals(expr)
 		for i := len(expr) - 1; i >= 0; i-- {
-			c := expr[i]
+			c := masked[i]
 			if c == ')' || c == ']' {
 				depth++
 			} else if c == '(' || c == '[' {
@@ -1087,7 +1060,8 @@ func evalTernary(ctx *Context, expr string) (interface{}, bool) {
 	// Find the top-level '?' (not inside parens/brackets).
 	depth := 0
 	questionIdx := -1
-	for i, ch := range expr {
+	masked := maskLiterals(expr)
+	for i, ch := range []byte(masked) {
 		switch ch {
 		case '(', '[':
 			depth++
@@ -1107,7 +1081,7 @@ func evalTernary(ctx *Context, expr string) (interface{}, bool) {
 	colonIdx := -1
 	depth = 0
 	for i := questionIdx + 1; i < len(expr); i++ {
-		switch expr[i] {
+		switch masked[i] {
 		case '(', '[':
 			depth++
 		case ')', ']':
@@ -1139,8 +1113,9 @@ func evalTernary(ctx *Context, expr string) (interface{}, bool) {
 // the parser.
 func evalLogical(ctx *Context, expr string) (interface{}, bool) {
 	depth := 0
+	masked := maskLiterals(expr)
 	for i := len(expr) - 1; i >= 1; i-- {
-		switch expr[i] {
+		switch masked[i] {
 		case ')', ']':
 			depth++
 		case '(', '[':
@@ -1149,7 +1124,7 @@ func evalLogical(ctx *Context, expr string) (interface{}, bool) {
 		if depth != 0 {
 			continue
 		}
-		if expr[i] == '&' && expr[i-1] == '&' {
+		if masked[i] == '&' && masked[i-1] == '&' {
 			lhs := strings.TrimSpace(expr[:i-1])
 			rhs := strings.TrimSpace(expr[i+1:])
 			if lhs == "" || rhs == "" {
@@ -1157,7 +1132,7 @@ func evalLogical(ctx *Context, expr string) (interface{}, bool) {
 			}
 			return asBool(evalExpr(ctx, lhs)) && asBool(evalExpr(ctx, rhs)), true
 		}
-		if expr[i] == '|' && expr[i-1] == '|' {
+		if masked[i] == '|' && masked[i-1] == '|' {
 			lhs := strings.TrimSpace(expr[:i-1])
 			rhs := strings.TrimSpace(expr[i+1:])
 			if lhs == "" || rhs == "" {
@@ -1173,8 +1148,9 @@ func evalLogical(ctx *Context, expr string) (interface{}, bool) {
 // Returns (result, true) if a recognised operator is found.
 func evalComparison(ctx *Context, expr string) (interface{}, bool) {
 	ops := []string{">=", "<=", "!=", "==", ">", "<"}
+	masked := maskLiterals(expr)
 	for _, op := range ops {
-		idx := strings.Index(expr, op)
+		idx := strings.Index(masked, op)
 		if idx < 0 {
 			continue
 		}
@@ -1280,8 +1256,9 @@ func toFloat64(v interface{}) float64 {
 // associativity for same-precedence chains.
 func evalArithmetic(ctx *Context, expr string) (interface{}, bool) {
 	depth := 0
+	masked := maskLiterals(expr)
 	for i := len(expr) - 1; i >= 0; i-- {
-		switch expr[i] {
+		switch masked[i] {
 		case ')', ']':
 			depth++
 		case '(', '[':
@@ -1290,15 +1267,15 @@ func evalArithmetic(ctx *Context, expr string) (interface{}, bool) {
 		if depth != 0 {
 			continue
 		}
-		ch := expr[i]
+		ch := masked[i]
 		if ch != '+' && ch != '-' && ch != '*' && ch != '/' {
 			continue
 		}
 		// Skip if part of a comparison operator (>=, <=, !=, ==, ->).
-		if i+1 < len(expr) && (expr[i+1] == '=' || expr[i+1] == '>') {
+		if i+1 < len(expr) && (masked[i+1] == '=' || masked[i+1] == '>') {
 			continue
 		}
-		if i > 0 && (expr[i-1] == '<' || expr[i-1] == '>' || expr[i-1] == '!' || expr[i-1] == '=') {
+		if i > 0 && (masked[i-1] == '<' || masked[i-1] == '>' || masked[i-1] == '!' || masked[i-1] == '=') {
 			continue
 		}
 		lhs := strings.TrimSpace(expr[:i])
@@ -1309,6 +1286,13 @@ func evalArithmetic(ctx *Context, expr string) (interface{}, bool) {
 		}
 		lval := evalExpr(ctx, lhs)
 		rval := evalExpr(ctx, rhs)
+		if ch == '+' {
+			_, lIsString := lval.(string)
+			_, rIsString := rval.(string)
+			if lIsString || rIsString {
+				return format.ToText(lval) + format.ToText(rval), true
+			}
+		}
 		lf := toFloat64(lval)
 		rf := toFloat64(rval)
 		switch ch {

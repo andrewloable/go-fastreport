@@ -37,7 +37,8 @@ type HandlerOptions struct {
 	CustomHeaders map[string]string
 
 	// ErrorHandler is called instead of http.Error when export fails.
-	// If nil, the error is logged and the client gets a 500 without details.
+	// If nil, the error is logged and the client gets a 500 without details, or
+	// a 400 with the message when the error is an ErrBadRequest.
 	ErrorHandler func(w http.ResponseWriter, r *http.Request, err error)
 
 	// Disposition controls the Content-Disposition header for file downloads.
@@ -102,23 +103,21 @@ func buildCoreHandler(pp *preview.PreparedPages, format ExportFormat, opts *Hand
 			for _, o := range opts.HTMLOpts {
 				o(exp)
 			}
-			applyQueryPageRange(&exp.ExportBase, r)
-			serve(w, r, "text/html; charset=utf-8", attachmentName(opts, "report.html"), opts.ErrorHandler,
+			serve(w, r, "text/html; charset=utf-8", attachmentName(opts, "report.html"), opts.ErrorHandler, &exp.ExportBase,
 				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 
 	case FormatPDF:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			exp := pdf.NewExporter()
-			applyQueryPageRange(&exp.ExportBase, r)
-			serve(w, r, "application/pdf", attachmentName(opts, "report.pdf"), opts.ErrorHandler,
+			serve(w, r, "application/pdf", attachmentName(opts, "report.pdf"), opts.ErrorHandler, &exp.ExportBase,
 				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 
 	case FormatImage:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			exp := newImageExporter(r, opts.ImageOpts)
-			serve(w, r, "image/png", attachmentName(opts, "report.png"), opts.ErrorHandler,
+			exp := newImageExporter(opts.ImageOpts)
+			serve(w, r, "image/png", attachmentName(opts, "report.png"), opts.ErrorHandler, &exp.ExportBase,
 				func(out io.Writer) error { return exp.Export(pp, out) })
 		})
 

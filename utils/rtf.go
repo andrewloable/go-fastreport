@@ -31,10 +31,11 @@ func RTFToHTML(rtf string) string {
 		italic    bool
 		underline bool
 		fontSize  int // half-points (RTF \fsN unit)
+		uc        int // \ucN: number of fallback characters after a \uN
 	}
 
 	var stack []fmtState
-	cur := fmtState{}
+	cur := fmtState{uc: 1}
 
 	// Emit closing tags for the difference between prev and next state.
 	closeTags := func(prev fmtState) {
@@ -112,22 +113,10 @@ func RTFToHTML(rtf string) string {
 			if !isAlpha(bch) {
 				// Control symbol.
 				switch bch {
-				case '\'':
-					if i+2 < n {
-						hi := hexVal(rtf[i+1])
-						lo := hexVal(rtf[i+2])
-						if hi >= 0 && lo >= 0 {
-							b := byte(hi<<4 | lo)
-							if b < 0x80 {
-								sb.WriteByte(b)
-							} else {
-								fmt.Fprintf(&sb, "&#%d;", int(b))
-							}
-						}
-						i += 3
-					} else {
-						i++
-					}
+				case '\'', '\\', '{', '}':
+					var text strings.Builder
+					i = processControlWord(rtf, i-1, &text)
+					writeHTMLText(&sb, text.String())
 				case '-', '~':
 					sb.WriteString("&#45;")
 					i++
@@ -145,6 +134,12 @@ func RTFToHTML(rtf string) string {
 				i++
 			}
 			word := rtf[start:i]
+			if word == "u" {
+				var text strings.Builder
+				i = processUnicode(rtf, start-1, cur.uc, &text)
+				writeHTMLText(&sb, text.String())
+				continue
+			}
 			// Optional numeric param.
 			paramStart := i
 			negative := false
@@ -176,6 +171,8 @@ func RTFToHTML(rtf string) string {
 				cur.underline = false
 			case "fs":
 				cur.fontSize = paramVal
+			case "uc":
+				cur.uc = paramVal
 			case "pard":
 				cur.bold, cur.italic, cur.underline = false, false, false
 				closeTags(prev)
@@ -190,15 +187,6 @@ func RTFToHTML(rtf string) string {
 				continue
 			case "tab":
 				sb.WriteString("&nbsp;&nbsp;&nbsp;&nbsp;")
-				continue
-			case "u":
-				cp := parseSignedInt(paramStr)
-				if cp < 0 {
-					cp += 65536
-				}
-				if cp > 0 {
-					fmt.Fprintf(&sb, "&#%d;", cp)
-				}
 				continue
 			case "enspace", "emspace", "qmspace":
 				sb.WriteString("&nbsp;")
@@ -259,6 +247,18 @@ func RTFToHTML(rtf string) string {
 	}
 
 	return sb.String()
+}
+
+// writeHTMLText writes s to sb as HTML text, with non-ASCII characters as
+// numeric entities.
+func writeHTMLText(sb *strings.Builder, s string) {
+	for _, r := range htmlEscapeString(s) {
+		if r < utf8.RuneSelf {
+			sb.WriteRune(r)
+		} else {
+			fmt.Fprintf(sb, "&#%d;", r)
+		}
+	}
 }
 
 // htmlEscapeString replaces <, >, & with HTML entities.

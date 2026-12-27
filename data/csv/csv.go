@@ -116,10 +116,10 @@ func (c *CSVDataSource) Init() error {
 		headers = allRecords[0]
 		dataStart = 1
 	} else {
-		// Generate synthetic column names: col0, col1, …
+		// Generate column names: Field0, Field1, … (C# CsvUtils.cs:235).
 		if len(allRecords) > 0 {
 			for i := range allRecords[0] {
-				headers = append(headers, fmt.Sprintf("col%d", i))
+				headers = append(headers, fmt.Sprintf("Field%d", i))
 			}
 		}
 	}

@@ -425,6 +425,9 @@ func aggregateAdd(v1, v2 any) any {
 		if n, ok := v1.(int); ok {
 			return n + val
 		}
+		if n, ok := v1.(int64); ok {
+			return n + int64(val)
+		}
 		if f, ok := v1.(float64); ok {
 			return f + float64(val)
 		}

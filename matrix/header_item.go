@@ -21,7 +21,8 @@ package matrix
 
 import (
 	"fmt"
-	"sort"
+
+	"github.com/andrewloable/go-fastreport/data"
 )
 
 // The accessors below read and write per-item state stored on the HeaderItem
@@ -190,7 +191,7 @@ func ItemFind(item *HeaderItem, value any, sort SortOrder) int {
 		// Linear scan comparing with ItemAnyValue.
 		for i, child := range item.Children {
 			cv := ItemAnyValue(child)
-			if compareAny(cv, value) == 0 {
+			if data.CompareValues(cv, value) == 0 {
 				return i
 			}
 		}
@@ -209,7 +210,7 @@ func binarySearchChildren(children []*HeaderItem, value any, descending bool) in
 	lo, hi := 0, len(children)-1
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		cmp := compareAny(ItemAnyValue(children[mid]), value)
+		cmp := data.CompareValues(ItemAnyValue(children[mid]), value)
 		if descending {
 			cmp = -cmp
 		}
@@ -239,71 +240,6 @@ func insertChildAt(parent *HeaderItem, pos int, newItem *HeaderItem) {
 	}
 }
 
-// compareAny compares two values that may be comparable types.
-// Returns negative if a < b, zero if a == b, positive if a > b.
-// Mirrors the IComparable logic in C# HeaderComparer.
-func compareAny(a, b any) int {
-	if a == nil && b == nil {
-		return 0
-	}
-	if a == nil {
-		return 1 // nil sorts after non-nil (matches C# behavior: i1 is null → result = -1 meaning b > a)
-	}
-	if b == nil {
-		return -1
-	}
-	// Try numeric comparisons first.
-	af, aok := toFloat64Any(a)
-	bf, bok := toFloat64Any(b)
-	if aok && bok {
-		switch {
-		case af < bf:
-			return -1
-		case af > bf:
-			return 1
-		default:
-			return 0
-		}
-	}
-	// Fall back to string comparison.
-	as := anyToString(a)
-	bs := anyToString(b)
-	switch {
-	case as < bs:
-		return -1
-	case as > bs:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func toFloat64Any(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case int32:
-		return float64(x), true
-	case int16:
-		return float64(x), true
-	case int8:
-		return float64(x), true
-	case uint:
-		return float64(x), true
-	case uint64:
-		return float64(x), true
-	case uint32:
-		return float64(x), true
-	}
-	return 0, false
-}
-
 func anyToString(v any) string {
 	if v == nil {
 		return ""
@@ -312,25 +248,4 @@ func anyToString(v any) string {
 		return s
 	}
 	return fmt.Sprintf("%v", v)
-}
-
-// sortChildren sorts item.Children by ItemAnyValue according to sort order.
-// Called internally when needed to maintain sorted invariant after insertion.
-func sortChildren(item *HeaderItem, order SortOrder) {
-	if order == SortOrderNone {
-		return
-	}
-	descending := order == SortOrderDescending
-	sort.SliceStable(item.Children, func(i, j int) bool {
-		cmp := compareAny(ItemAnyValue(item.Children[i]), ItemAnyValue(item.Children[j]))
-		if descending {
-			return cmp > 0
-		}
-		return cmp < 0
-	})
-	// Rebuild childIndex.
-	item.childIndex = make(map[string]int, len(item.Children))
-	for i, ch := range item.Children {
-		item.childIndex[ch.Value] = i
-	}
 }

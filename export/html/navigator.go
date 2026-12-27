@@ -22,11 +22,14 @@ package html
 
 import (
 	"fmt"
+	"html/template"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/preview"
 )
 
@@ -184,11 +187,11 @@ func (a *multiPageAdapter) finishMultiPage() error {
 	sb.WriteString("<html><head>\n")
 	sb.WriteString("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n")
 	sb.WriteString("<meta name=Generator content=\"FastReport http://www.fast-report.com\">\n")
-	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", a.exp.Title))
+	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", export.HTMLString(a.exp.Title)))
 	sb.WriteString("</head>\r\n<body bgcolor=\"#FFFFFF\" text=\"#000000\">\r\n")
 	for i, n := range a.pageNums {
 		fname := fmt.Sprintf("%s%d.html", a.base, n)
-		sb.WriteString(fmt.Sprintf("<a href=\"%s\">Page %d</a><br />\n", fname, i+1))
+		sb.WriteString(fmt.Sprintf("<a href=\"%s\">Page %d</a><br />\n", export.HTMLString(fileURL(fname)), i+1))
 	}
 	sb.WriteString("</body>\r\n</html>\n")
 
@@ -244,7 +247,7 @@ func buildStandalonePage(title, content string) string {
 	sb.WriteString("<html><head>\n")
 	sb.WriteString("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n")
 	sb.WriteString("<meta name=Generator content=\"FastReport http://www.fast-report.com\">\n")
-	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", title))
+	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", export.HTMLString(title)))
 	sb.WriteString("</head>\r\n<body bgcolor=\"#FFFFFF\" text=\"#000000\">\r\n")
 	sb.WriteString(content)
 	sb.WriteString("</body>\r\n</html>\n")
@@ -264,10 +267,10 @@ func buildIndexHTML(title, navFile, mainFile string) string {
 	sb.WriteString("<html><head>\n")
 	sb.WriteString("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n")
 	sb.WriteString("<meta name=Generator content=\"FastReport http://www.fast-report.com\">\n")
-	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", title))
+	sb.WriteString(fmt.Sprintf("<title>%s</title>\n", export.HTMLString(title)))
 	sb.WriteString("<frameset rows=\"36,*\" cols=\"*\">\n")
-	sb.WriteString(fmt.Sprintf("<frame name=\"topFrame\" src=\"%s\" noresize frameborder=\"0\" scrolling=\"no\">\n", navFile))
-	sb.WriteString(fmt.Sprintf("<frame name=\"mainFrame\" src=\"%s\" frameborder=\"0\">\n", mainFile))
+	sb.WriteString(fmt.Sprintf("<frame name=\"topFrame\" src=\"%s\" noresize frameborder=\"0\" scrolling=\"no\">\n", export.HTMLString(fileURL(navFile))))
+	sb.WriteString(fmt.Sprintf("<frame name=\"mainFrame\" src=\"%s\" frameborder=\"0\">\n", export.HTMLString(fileURL(mainFile))))
 	sb.WriteString("</frameset>\n")
 	sb.WriteString("</html>\n")
 	return sb.String()
@@ -293,7 +296,7 @@ func buildNavigatorHTML(title, base string, pageCount int) string {
 	sb.WriteString(".nav { font-size : 9pt; color : #283e66; font-weight : bold; text-decoration : none;}\n")
 	sb.WriteString("--></style><script language=\"javascript\" type=\"text/javascript\"><!--\n")
 	sb.WriteString(fmt.Sprintf("  var frCurPage = 1; var frPgCnt = %d; var frRepName = \"%s\"; var frMultipage = 1; var frPrefix=\"%s\";\n",
-		pageCount, title, base))
+		pageCount, template.JSEscapeString(title), template.JSEscapeString(fileURL(base))))
 	sb.WriteString("  function DoPage(PgN) {\n")
 	sb.WriteString("    if ((PgN > 0) && (PgN <= frPgCnt) && (PgN != frCurPage)) {\n")
 	sb.WriteString("      if (frMultipage > 0)  parent.mainFrame.location = frPrefix + PgN + \".html\";\n")
@@ -320,6 +323,12 @@ func buildNavigatorHTML(title, base string, pageCount int) string {
 	sb.WriteString("<td width=\"10\">&nbsp;</td>\n")
 	sb.WriteString("</tr></table></form></body></html>\n")
 	return sb.String()
+}
+
+// fileURL returns the relative URL of the file name. Unlike C# ExportUtils.HtmlURL
+// it also encodes % and #, and a colon in name cannot start a URL scheme.
+func fileURL(name string) string {
+	return (&url.URL{Path: filepath.ToSlash(name)}).String()
 }
 
 // writeFile creates or overwrites path with content.

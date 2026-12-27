@@ -37,7 +37,7 @@ func TestPreparedObjectValue(t *testing.T) {
 		{"[Day]", []format.Format{day}, "3/5/2024", date},
 		{"[Code]", nil, "00123", nil},
 		{"[Code]", []format.Format{format.NewGeneralFormat()}, "00123", nil},
-		{"[Int > 5]", nil, "true", nil},
+		{"[Int > 5]", nil, "True", nil},
 		{"[Num] [Day]", []format.Format{number, day}, "1,234.50 3/5/2024", nil},
 		{"Sum: [Num]", []format.Format{number}, "Sum: 1,234.50", nil},
 		{"12", nil, "12", nil},

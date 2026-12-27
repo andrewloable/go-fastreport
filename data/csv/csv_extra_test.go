@@ -65,8 +65,8 @@ func TestInit_FileNoHeader(t *testing.T) {
 	if len(cols) < 1 {
 		t.Fatal("expected columns")
 	}
-	if cols[0].Name != "col0" {
-		t.Errorf("cols[0].Name = %q, want col0", cols[0].Name)
+	if cols[0].Name != "Field0" {
+		t.Errorf("cols[0].Name = %q, want Field0", cols[0].Name)
 	}
 }
 

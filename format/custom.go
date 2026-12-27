@@ -67,6 +67,45 @@ func NetFormat(v any, pattern string) string {
 	return ToText(v)
 }
 
+// CompositeFormat replaces the items "{index[,alignment][:pattern]}" of layout by
+// the args, like C# String.Format; "{{" and "}}" are literal braces. The patterns
+// are those of NetFormat.
+func CompositeFormat(layout string, args ...any) (string, error) {
+	var sb strings.Builder
+	for i := 0; i < len(layout); i++ {
+		c := layout[i]
+		if c != '{' && c != '}' {
+			sb.WriteByte(c)
+			continue
+		}
+		if i+1 < len(layout) && layout[i+1] == c {
+			sb.WriteByte(c)
+			i++
+			continue
+		}
+		end := strings.IndexByte(layout[i:], '}')
+		if c == '}' || end < 0 {
+			return "", fmt.Errorf("format %q: unmatched brace", layout)
+		}
+		item, pattern, _ := strings.Cut(layout[i+1:i+end], ":")
+		indexText, alignText, aligned := strings.Cut(item, ",")
+		index, err := strconv.ParseUint(strings.TrimSpace(indexText), 10, 31)
+		width := 0
+		if err == nil && aligned {
+			width, err = strconv.Atoi(strings.TrimSpace(alignText))
+		}
+		if err != nil {
+			return "", fmt.Errorf("format %q: invalid item {%s}", layout, item)
+		}
+		if int(index) >= len(args) {
+			return "", fmt.Errorf("format %q: no value for {%d}", layout, index)
+		}
+		fmt.Fprintf(&sb, "%*s", width, NetFormat(args[index], pattern))
+		i += end
+	}
+	return sb.String(), nil
+}
+
 // formatStandardNumber handles "N2", "C", "P0" and so on. ok is false when
 // pattern is not one of the supported standard forms.
 func formatStandardNumber(v float64, pattern string) (s string, ok bool) {

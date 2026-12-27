@@ -602,6 +602,8 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 			Height:    height,
 			FillColor: tmp.FillColor,
 			Border:    tmp.Border,
+
+			BackgroundCSS: tmp.BackgroundCSS,
 		}
 		e.outputBand.Objects = append(e.outputBand.Objects, bgObj)
 		for _, po := range tmp.Objects {

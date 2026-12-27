@@ -370,6 +370,9 @@ func (e *ReportEngine) populateAcrossThenDownSlice(
 								Width:   pic.Width(),
 								Height:  pic.Height(),
 								BlobIdx: -1,
+
+								PictureSizeMode: int(pic.SizeMode()),
+								PictureAngle:    pic.Angle(),
 							}
 							if imgData := pic.ImageData(); len(imgData) > 0 {
 								if e.preparedPages != nil {

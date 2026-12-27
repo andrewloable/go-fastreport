@@ -8,13 +8,17 @@
 package svg
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"image/color"
+	"image/png"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/export"
+	imgexp "github.com/andrewloable/go-fastreport/export/image"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
 	"github.com/andrewloable/go-fastreport/utils"
@@ -44,6 +48,8 @@ type Exporter struct {
 	pp      *preview.PreparedPages
 	sb      strings.Builder
 	pageIdx int
+	pageW   float32
+	fillIdx int // number of <pattern> elements written, for their ids
 }
 
 // NewExporter creates an Exporter with sensible defaults.
@@ -73,6 +79,7 @@ func (e *Exporter) Name() string { return "SVG" }
 func (e *Exporter) Start() error {
 	e.sb.Reset()
 	e.pageIdx = 0
+	e.fillIdx = 0
 	return nil
 }
 
@@ -87,6 +94,7 @@ func (e *Exporter) ExportPageBegin(pg *preview.PreparedPage) error {
 		h = 1123
 	}
 
+	e.pageW = w
 	e.pageIdx++
 	if e.pageIdx > 1 {
 		e.sb.WriteByte('\n')
@@ -213,6 +221,19 @@ func (e *Exporter) capMarkerID(s preview.LineCapStyle) string {
 func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 	bandTop := b.Top
 
+	// The same area as the HTML exporter (renderBandBackground).
+	if !b.NoBackground {
+		left, w, h := b.Left, b.Width, b.Height
+		if w <= 0 {
+			left, w = 0, e.pageW
+		}
+		if b.BackgroundHeight > 0 {
+			h = b.BackgroundHeight
+		}
+		e.renderBackground(b.FillColor, b.BackgroundCSS, left, bandTop, w, h)
+		e.renderBorderLines(&b.Border, left, bandTop, w, h)
+	}
+
 	// Render each object, adjusting Top to page-absolute coordinates.
 	for _, obj := range b.Objects {
 		abs := obj
@@ -270,7 +291,7 @@ func (e *Exporter) renderObject(obj preview.PreparedObject) {
 	}
 
 	switch obj.Kind {
-	case preview.ObjectTypeText, preview.ObjectTypeHtml:
+	case preview.ObjectTypeText, preview.ObjectTypeHtml, preview.ObjectTypeBandBackground:
 		e.renderText(obj, x, y, w, h)
 
 	case preview.ObjectTypeLine:
@@ -303,19 +324,54 @@ func (e *Exporter) renderObject(obj preview.PreparedObject) {
 	}
 }
 
-// renderText emits a <foreignObject> containing an HTML div for text objects.
-// This supports word-wrap, vertical/horizontal alignment and basic font styling.
-func (e *Exporter) renderText(obj preview.PreparedObject, x, y, w, h float32) {
-	// Background fill.
-	if obj.FillColor.A > 0 {
+// renderBackground fills a box with a colour and the picture of a gradient, glass
+// or texture fill (see export.BackgroundImage), which the nested <svg> crops.
+func (e *Exporter) renderBackground(fill color.RGBA, css string, x, y, w, h float32) {
+	if fill.A > 0 {
 		e.sb.WriteString(fmt.Sprintf(
 			`    <rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="%s" fill-opacity="%.3f"/>`,
-			x, y, w, h,
-			rgbHex(obj.FillColor),
-			alphaF(obj.FillColor.A),
+			x, y, w, h, rgbHex(fill), alphaF(fill.A),
 		))
 		e.sb.WriteByte('\n')
 	}
+	data := export.BackgroundImage(css)
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return
+	}
+	e.sb.WriteString(fmt.Sprintf(
+		`    <svg x="%.2f" y="%.2f" width="%.2f" height="%.2f"><image width="%d" height="%d" href="data:image/png;base64,%s"/></svg>`+"\n",
+		x, y, w, h, cfg.Width, cfg.Height, base64.StdEncoding.EncodeToString(data),
+	))
+}
+
+// fillAttr returns the fill attributes of a shape or polygon. A gradient, hatch
+// or texture becomes a <pattern> with a picture of the fill over the box x, y, w, h.
+func (e *Exporter) fillAttr(obj *preview.PreparedObject, x, y, w, h float32) string {
+	if _, solid := obj.PolyFill.(*style.SolidFill); !solid && obj.PolyFill != nil {
+		pw, ph := int(math.Ceil(float64(w))), int(math.Ceil(float64(h)))
+		data := imgexp.RenderFillPNG(obj.PolyFill, pw, ph)
+		if data == nil {
+			return `fill="none"`
+		}
+		e.fillIdx++
+		id := fmt.Sprintf("fill%d", e.fillIdx)
+		e.sb.WriteString(fmt.Sprintf(
+			`    <pattern id="%s" patternUnits="userSpaceOnUse" x="%.2f" y="%.2f" width="%d" height="%d"><image width="%d" height="%d" href="data:image/png;base64,%s"/></pattern>`+"\n",
+			id, x, y, pw, ph, pw, ph, base64.StdEncoding.EncodeToString(data),
+		))
+		return `fill="url(#` + id + `)"`
+	}
+	if obj.FillColor.A > 0 {
+		return fmt.Sprintf(`fill="%s" fill-opacity="%.3f"`, rgbHex(obj.FillColor), alphaF(obj.FillColor.A))
+	}
+	return `fill="none"`
+}
+
+// renderText emits a <foreignObject> containing an HTML div for text objects.
+// This supports word-wrap, vertical/horizontal alignment and basic font styling.
+func (e *Exporter) renderText(obj preview.PreparedObject, x, y, w, h float32) {
+	e.renderBackground(obj.FillColor, obj.BackgroundCSS, x, y, w, h)
 
 	// Border lines.
 	e.renderBorderLines(&obj.Border, x, y, w, h)
@@ -458,6 +514,11 @@ func (e *Exporter) renderLine(obj preview.PreparedObject, x, y, w, h float32) {
 
 // renderShape emits SVG elements for ShapeObject types.
 func (e *Exporter) renderShape(obj preview.PreparedObject, x, y, w, h float32) {
+	if obj.NoOutline { // a container or table
+		e.renderBackground(obj.FillColor, obj.BackgroundCSS, x, y, w, h)
+		e.renderBorderLines(&obj.Border, x, y, w, h)
+		return
+	}
 	shapeColor := color.RGBA{A: 255}
 	shapeWidth := float32(1)
 	if obj.Border.Lines[0] != nil {
@@ -472,10 +533,7 @@ func (e *Exporter) renderShape(obj preview.PreparedObject, x, y, w, h float32) {
 	stroke := rgbHex(shapeColor)
 	strokeOpacity := alphaF(shapeColor.A)
 
-	fillAttr := `fill="none"`
-	if obj.FillColor.A > 0 {
-		fillAttr = fmt.Sprintf(`fill="%s" fill-opacity="%.3f"`, rgbHex(obj.FillColor), alphaF(obj.FillColor.A))
-	}
+	fillAttr := e.fillAttr(&obj, x, y, w, h)
 
 	switch obj.ShapeKind {
 	case 2: // Ellipse
@@ -532,6 +590,7 @@ func (e *Exporter) renderShape(obj preview.PreparedObject, x, y, w, h float32) {
 
 // renderPicture emits an <image> element with a base64 data URI.
 func (e *Exporter) renderPicture(obj preview.PreparedObject, x, y, w, h float32) {
+	e.renderBackground(obj.FillColor, obj.BackgroundCSS, x, y, w, h)
 	if obj.BlobIdx >= 0 && e.pp != nil {
 		if data := e.pp.BlobStore.Get(obj.BlobIdx); len(data) > 0 {
 			mime := imageMIME(data)
@@ -610,20 +669,13 @@ func (e *Exporter) renderPolyShape(obj preview.PreparedObject, x, y, w, h float3
 		))
 	} else {
 		// Polygon — may have fill.
-		fillAttr := `fill="none"`
-		if obj.FillColor.A > 0 {
-			fillAttr = fmt.Sprintf(`fill="%s" fill-opacity="%.3f"`, rgbHex(obj.FillColor), alphaF(obj.FillColor.A))
-		}
+		fillAttr := e.fillAttr(&obj, x, y, w, h)
 		e.sb.WriteString(fmt.Sprintf(
 			`    <polygon points="%s" %s stroke="%s" stroke-opacity="%.3f" stroke-width="%.2f"/>`,
 			pts.String(), fillAttr, stroke, strokeOpacity, lineWidth,
 		))
 	}
 	e.sb.WriteByte('\n')
-
-	// Suppress unused parameter warnings — w and h are for context only.
-	_ = w
-	_ = h
 }
 
 // renderSVGObject embeds raw SVG content inside a <g> element.

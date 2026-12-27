@@ -986,6 +986,7 @@ func (m *MatrixObject) BuildTemplateMultiLevel() {
 					}
 					if colSum != 0 {
 						cell.SetText(fmtVal(cell, colSum))
+						cell.SetCurrentValue(colSum)
 					}
 					totalRow.AddCell(cell)
 				}
@@ -1548,6 +1549,7 @@ func (m *MatrixObject) addSubtotalRow(_ *HeaderItem, groupLeaves, colLeaves []*H
 				}
 				if colSum != 0 {
 					cell.SetText(m.fmtCellVal(cell, colSum))
+					cell.SetCurrentValue(colSum)
 				}
 				row.AddCell(cell)
 			}

@@ -754,6 +754,9 @@ func (e *Exporter) renderObject(obj preview.PreparedObject, scale float32) {
 			))
 		} else {
 			className := e.css.Register(bgCSS.String())
+			if obj.BackgroundCSS != "" {
+				className += " " + e.css.Register(obj.BackgroundCSS)
+			}
 			e.sb.WriteString(fmt.Sprintf(
 				"<div class=\"%s\" style=\"left:%spx;top:%spx;width:%spx;height:%spx;\">&nbsp;</div>\n",
 				className, pxVal(left), pxVal(top), pxVal(w), pxVal(h),
@@ -1144,8 +1147,13 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 		} else {
 			// Use outerCSS for the LayerBack class (matches C# GetStyle(obj))
 			layerClass := e.cssClass(outerCSS.String())
-			// LayerBack
-			e.sb.WriteString(fmt.Sprintf("<div class=\"%s\" style=\"%sborder:none;\">&nbsp;</div>\n", layerClass, posStyle))
+			// LayerBack. C# draws the picture of a gradient, glass or texture fill
+			// here (LayerBack → LayerPicture when the fill is not solid).
+			backClass := layerClass
+			if obj.BackgroundCSS != "" {
+				backClass += " " + e.css.Register(obj.BackgroundCSS)
+			}
+			e.sb.WriteString(fmt.Sprintf("<div class=\"%s\" style=\"%sborder:none;\">&nbsp;</div>\n", backClass, posStyle))
 			// LayerPicture: same class + image class
 			if picCSS != "" {
 				imgClass := e.css.Register(picCSS)

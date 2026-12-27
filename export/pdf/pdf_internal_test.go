@@ -11,6 +11,34 @@ import (
 	"github.com/andrewloable/go-fastreport/style"
 )
 
+// pdfLine is a wrapped line of plain text.
+type pdfLine struct {
+	text string
+	last bool
+}
+
+func pdfWrapTextFn(text string, maxWidth float64, measureFn func(string) float64, wordWrap bool) []pdfLine {
+	plain := func(runes []textRune) string {
+		s := ""
+		eachRun(runes, func(_ *textStyle, t string) { s += t })
+		return s
+	}
+	paras := new(Exporter).textParagraphs(&preview.PreparedObject{Text: text}, &textStyle{})
+	var lines []pdfLine
+	for _, l := range wrapRunes(paras, maxWidth, func(r []textRune) float64 { return measureFn(plain(r)) }, wordWrap) {
+		lines = append(lines, pdfLine{plain(l.runes), l.last})
+	}
+	return lines
+}
+
+func pdfWrapText(text string, maxWidth, fontPt float64, wordWrap bool) []string {
+	var lines []string
+	for _, l := range pdfWrapTextFn(text, maxWidth, func(s string) float64 { return pdfEstimateTextWidth(s, fontPt) }, wordWrap) {
+		lines = append(lines, l.text)
+	}
+	return lines
+}
+
 // ── pdfWrapText / pdfEstimateTextWidth ────────────────────────────────────────
 
 func TestPdfWrapText_BasicWordWrap(t *testing.T) {

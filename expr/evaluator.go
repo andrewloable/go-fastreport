@@ -5,9 +5,9 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"time"
 
 	exprlib "github.com/expr-lang/expr"
+	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/vm"
 	"github.com/expr-lang/expr/vm/runtime"
 
@@ -15,18 +15,37 @@ import (
 	"github.com/andrewloable/go-fastreport/functions"
 )
 
-// addTimeFunc is called for "+" when one operand is a time.Time. Unlike the
-// expression language itself, C# lets a string and a DateTime be added
-// ("Printed on " + [Date]).
-var addTimeFunc = exprlib.Function("addTime", func(args ...any) (any, error) {
+// addFunc is called for "+" unless both operands are known to be numbers or both
+// to be strings. Unlike the expression language itself, C# lets a string be
+// added to a value of any type ("Printed on " + [Date], "Qty: " + [Quantity]).
+var addFunc = exprlib.Function("__add", func(args ...any) (any, error) {
 	a, b := args[0], args[1]
 	_, aIsString := a.(string)
 	_, bIsString := b.(string)
 	if aIsString || bIsString {
 		return format.ToText(a) + format.ToText(b), nil
 	}
-	return runtime.Add(a, b), nil // time + duration; panics like the built-in "+"
-}, new(func(time.Time, any) any), new(func(any, time.Time) any))
+	return runtime.Add(a, b), nil // panics like the built-in "+"
+}, new(func(string, any) string), new(func(any, string) string), new(func(any, any) any))
+
+// addValues replaces "+" by a call of addFunc.
+type addValues struct{}
+
+// Visit implements ast.Visitor.
+func (addValues) Visit(node *ast.Node) {
+	sum, ok := (*node).(*ast.BinaryNode)
+	if !ok || sum.Operator != "+" {
+		return
+	}
+	l, r := sum.Left.Type(), sum.Right.Type()
+	if isNumber(l) && isNumber(r) || l != nil && l == r && l.Kind() == reflect.String {
+		return
+	}
+	ast.Patch(node, &ast.CallNode{
+		Callee:    &ast.IdentifierNode{Value: "__add"},
+		Arguments: []ast.Node{sum.Left, sum.Right},
+	})
+}
 
 // Env is the evaluation environment (variable bindings).
 type Env map[string]any
@@ -120,7 +139,7 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	if !ok {
 		var err error
 		prog, err = exprlib.Compile(expression, exprlib.Env(merged),
-			addTimeFunc, exprlib.Operator("+", "addTime"), exprlib.Patch(intToFloatArgs{}))
+			addFunc, exprlib.Patch(addValues{}), wholeNumberFunc, exprlib.Patch(convertNumberArgs{}))
 		if err != nil {
 			return nil, fmt.Errorf("expr compile %q: %w", expression, err)
 		}

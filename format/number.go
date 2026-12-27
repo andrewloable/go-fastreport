@@ -3,6 +3,7 @@ package format
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -76,9 +77,18 @@ func (f *NumberFormat) FormatValue(v any) string {
 
 // formatNumber formats an absolute float64 with the given decimal digits,
 // decimal separator, and group separator.
+//
+// Ties round away from zero, judged by the 15 significant digits a float64
+// holds: 1.005 gives "1.01". That is what .NET does for a decimal, the type of
+// money columns in C#, whose values are float64 here, and for a double with a
+// custom pattern. (For a double, .NET rounds "N2" by the exact binary value.)
 func formatNumber(abs float64, decDigits int, dec, grp string) string {
 	// Format with the required decimal places using Go's strconv.
 	s := strconv.FormatFloat(abs, 'f', decDigits, 64)
+	if abs < 1e15 && abs != math.Trunc(abs) {
+		r, _ := new(big.Rat).SetString(strconv.FormatFloat(abs, 'e', 14, 64))
+		s = r.FloatString(decDigits) // halves away from zero
+	}
 
 	// Split into integer and fractional parts.
 	parts := strings.SplitN(s, ".", 2)

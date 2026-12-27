@@ -3,6 +3,8 @@ package web
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -27,9 +29,7 @@ func HTMLHandler(pp *preview.PreparedPages, opts ...HTMLOption) http.Handler {
 		for _, opt := range opts {
 			opt(exp)
 		}
-		applyQueryPageRange(&exp.ExportBase, r)
-
-		serve(w, r, "text/html; charset=utf-8", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
+		serve(w, r, "text/html; charset=utf-8", "", nil, &exp.ExportBase, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
@@ -40,49 +40,71 @@ func HTMLHandler(pp *preview.PreparedPages, opts ...HTMLOption) http.Handler {
 func PDFHandler(pp *preview.PreparedPages, filename string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		exp := pdf.NewExporter()
-		applyQueryPageRange(&exp.ExportBase, r)
-
-		serve(w, r, "application/pdf", filename, nil, func(out io.Writer) error { return exp.Export(pp, out) })
+		serve(w, r, "application/pdf", filename, nil, &exp.ExportBase, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
 // ImageHandler returns an http.Handler that exports pages of pp as one PNG image.
 // Several pages are combined vertically, because a response can hold one image only.
+// When that image would be larger than DefaultMaxImagePixels (see
+// WithMaxImagePixels), the client gets a 400.
 //
 // Query parameter "pages" (optional): page range string.
 // Content-Type is set to "image/png".
 func ImageHandler(pp *preview.PreparedPages, opts ...ImageOption) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		exp := newImageExporter(r, opts)
-		serve(w, r, "image/png", "", nil, func(out io.Writer) error { return exp.Export(pp, out) })
+		exp := newImageExporter(opts)
+		serve(w, r, "image/png", "", nil, &exp.ExportBase, func(out io.Writer) error { return exp.Export(pp, out) })
 	})
 }
 
+// DefaultMaxImagePixels limits the combined image of several pages in an image
+// response: about 55 A4 pages at 96 dpi, for which the server needs about 400 MB.
+const DefaultMaxImagePixels = 50_000_000
+
+// ErrBadRequest is wrapped by the errors that the client causes: a malformed
+// "pages" parameter, or more pages than fit in one image. A handler replies to
+// them with status 400; a HandlerOptions.ErrorHandler can test for them with
+// errors.Is.
+var ErrBadRequest = errors.New("bad request")
+
 // newImageExporter returns the exporter for an image response: PNG, with all
 // selected pages in one image.
-func newImageExporter(r *http.Request, opts []ImageOption) *imgexport.Exporter {
+func newImageExporter(opts []ImageOption) *imgexport.Exporter {
 	exp := imgexport.NewExporter()
 	exp.Format = imgexport.ImageFormatPNG
+	exp.MaxCombinedPixels = DefaultMaxImagePixels
 	for _, opt := range opts {
 		opt(exp)
 	}
 	exp.SeparateFiles = false
-	applyQueryPageRange(&exp.ExportBase, r)
 	return exp
 }
 
-// serve runs export into a buffer and sends the result, so that a failing export
+// serve selects the pages of the request in base, runs export into a buffer and sends the result, so that a failing export
 // never leaves a partial body behind a 200 status. A non-empty filename makes
 // the response an attachment.
 //
 // On failure no headers have been set yet and onError writes the reply. When it
-// is nil, the error is logged and the client gets a plain 500 without details.
+// is nil, the client gets a plain 400 with the message of an ErrBadRequest; any
+// other error is logged and the client gets a plain 500 without details.
 func serve(w http.ResponseWriter, r *http.Request, contentType, filename string,
-	onError func(http.ResponseWriter, *http.Request, error), export func(io.Writer) error) {
+	onError func(http.ResponseWriter, *http.Request, error), base *export.ExportBase, export func(io.Writer) error) {
 	var buf bytes.Buffer
-	if err := export(&buf); err != nil {
+	err := applyQueryPageRange(base, r)
+	if err == nil {
+		err = export(&buf)
+	}
+	if errors.Is(err, imgexport.ErrImageTooLarge) {
+		err = fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	if err != nil {
 		if onError != nil {
 			onError(w, r, err)
+			return
+		}
+		if errors.Is(err, ErrBadRequest) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		log.Printf("web: report generation failed: %v", err)
@@ -210,20 +232,27 @@ func WithCORS(next http.Handler, cfg CORSConfig) http.Handler {
 //   - empty or "all" → PageRangeAll (default)
 //   - a page range string like "1,3-5,7" → PageRangeCustom
 //
+// A malformed range gives an ErrBadRequest.
+//
 // A range set by the WithPageRange middleware wins; the query is then ignored.
-func applyQueryPageRange(base *export.ExportBase, r *http.Request) {
+func applyQueryPageRange(base *export.ExportBase, r *http.Request) error {
 	if o, ok := r.Context().Value(ctxKeyPageRange{}).(pageRangeOverride); ok {
 		base.PageRange = o.pr
 		base.PageNumbers = o.pageNumbers
-		return
+		return nil
 	}
 	pages := r.URL.Query().Get("pages")
 	if pages == "" || pages == "all" {
 		base.PageRange = export.PageRangeAll
-		return
+		return nil
+	}
+	// Checks the syntax only, which does not depend on the number of pages.
+	if _, err := export.ParsePageNumbers(pages, 1); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
 	base.PageRange = export.PageRangeCustom
 	base.PageNumbers = pages
+	return nil
 }
 
 // ── HTML options ──────────────────────────────────────────────────────────────
@@ -254,4 +283,11 @@ type ImageOption func(*imgexport.Exporter)
 // WithImageScale sets the PNG rendering scale factor.
 func WithImageScale(scale float64) ImageOption {
 	return func(e *imgexport.Exporter) { e.Scale = scale }
+}
+
+// WithMaxImagePixels sets the largest size (width × height) of the image that
+// combines several pages, instead of DefaultMaxImagePixels. 0 means no limit. A
+// single page is never limited.
+func WithMaxImagePixels(pixels int) ImageOption {
+	return func(e *imgexport.Exporter) { e.MaxCombinedPixels = pixels }
 }

@@ -1187,7 +1187,7 @@ func (e *Exporter) renderTextObject(obj preview.PreparedObject, scale float32) {
 		if font.Style&style.FontStyleUnderline == 0 {
 			hrefStyle += ";text-decoration:none"
 		}
-		aTag := fmt.Sprintf(`<a style="%s" href="%s"`, hrefStyle, href)
+		aTag := fmt.Sprintf(`<a style="%s" href="%s"`, hrefStyle, export.HTMLString(href))
 		if obj.HyperlinkTarget != "" {
 			aTag += fmt.Sprintf(` target="%s"`, export.HTMLString(obj.HyperlinkTarget))
 		}
@@ -1361,14 +1361,16 @@ func (e *Exporter) cssClass(css string) string {
 // in SinglePage mode (the Go exporter always produces a single HTML document).
 //
 // Go HyperlinkKind values: 0=None, 1=URL, 2=PageNumber, 3=Bookmark.
-// Returns "" when no href should be emitted.
+// Returns "" when no href should be emitted. The result is not HTML-escaped.
+// Unlike C#, URLs with a scheme that can run script are dropped (export.SafeURL)
+// and the caller escapes the value: hyperlink values often come from data.
 func hyperlinkHref(kind int, value string) string {
 	if value == "" {
 		return ""
 	}
 	switch kind {
 	case 1: // URL — direct href to external URL
-		return value
+		return export.SafeURL(value)
 	case 2: // PageNumber — link to page anchor within the same document
 		// C# SinglePage: <a href="#PageN{value}">
 		return "#PageN" + value

@@ -387,9 +387,9 @@ func (e *Exporter) renderText(obj preview.PreparedObject, x, y, w, h float32) {
 	css.WriteString("width:100%;height:100%;overflow:hidden;box-sizing:border-box;")
 
 	innerText := xmlEscape(text)
-	if obj.HyperlinkKind == 1 && obj.HyperlinkValue != "" {
+	if href := export.SafeURL(obj.HyperlinkValue); obj.HyperlinkKind == 1 && href != "" {
 		innerText = fmt.Sprintf(`<a xmlns="http://www.w3.org/1999/xhtml" href="%s" style="color:inherit;text-decoration:inherit;">%s</a>`,
-			xmlEscape(obj.HyperlinkValue), innerText)
+			xmlEscape(href), innerText)
 	}
 
 	e.sb.WriteString(fmt.Sprintf(

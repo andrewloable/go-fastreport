@@ -335,7 +335,7 @@ func TestDataBand_HeaderFooter(t *testing.T) {
 
 func TestDataBand_InheritsCanBreak(t *testing.T) {
 	d := band.NewDataBand()
-	if !d.CanBreak() {
-		t.Error("DataBand should inherit CanBreak=true from BandBase")
+	if d.CanBreak() {
+		t.Error("DataBand should inherit CanBreak=false from BandBase")
 	}
 }

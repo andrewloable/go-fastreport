@@ -176,17 +176,25 @@ func TestBandBase_serializeAttrs_AllBranches(t *testing.T) {
 	}
 }
 
-// TestBandBase_serializeAttrs_CanBreakFalse verifies the CanBreak=false branch
-// inside BreakableComponent.Serialize (which serializeAttrs calls via the parent chain).
-func TestBandBase_serializeAttrs_CanBreakFalse(t *testing.T) {
+// TestBandBase_serializeAttrs_CanBreak verifies that BreakableComponent.Serialize
+// writes CanBreak only when it differs from the band default, false (C# BandBase
+// constructor, BandBase.cs line 987).
+func TestBandBase_serializeAttrs_CanBreak(t *testing.T) {
 	b := NewBandBase()
-	b.SetCanBreak(false)
 	w := newFailAttrsWriter2()
 	if err := b.serializeAttrs(w); err != nil {
 		t.Errorf("serializeAttrs error: %v", err)
 	}
+	if _, ok := w.written["CanBreak"]; ok {
+		t.Error("CanBreak=false is the band default and must not be written")
+	}
+	b.SetCanBreak(true)
+	w = newFailAttrsWriter2()
+	if err := b.serializeAttrs(w); err != nil {
+		t.Errorf("serializeAttrs error: %v", err)
+	}
 	if _, ok := w.written["CanBreak"]; !ok {
-		t.Error("expected CanBreak to be written when false")
+		t.Error("expected CanBreak to be written when true")
 	}
 }
 

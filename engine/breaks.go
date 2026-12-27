@@ -9,97 +9,45 @@ import (
 // ── Soft page breaks ──────────────────────────────────────────────────────────
 
 // BreakBand handles a soft page break for b.
-// It renders as much of the band as fits in FreeSpace on the current page,
-// then starts a new page and renders the remainder.
 //
-// When CanBreak=true the band's objects are partitioned at the break line:
-//   - Objects entirely above the line stay on the current page.
-//   - Objects that cross the line are clipped (top fragment stays, bottom moves).
-//   - Objects entirely below the line move to the new page with adjusted tops.
-//
-// When CanBreak=false or the band fits, the whole band moves to the next page.
+// When CanBreak=true it renders as much of the band as fits in FreeSpace on the
+// current page and continues on as many new pages as the rest needs. When
+// CanBreak=false or the band fits, the whole band moves to the next page first.
 func (e *ReportEngine) BreakBand(b *band.BandBase) {
 	height := e.CalcBandHeight(b)
-	free := e.freeSpace
-
-	if b.CanBreak() && free > 0 && height > free {
-		// ── determine break line ──────────────────────────────────────────
-		// The break line starts at freeSpace. We then lower it to avoid
-		// cutting through non-breakable objects.
-		breakLine := free
-		// Iterate objects: if a non-breakable object crosses breakLine, pull
-		// breakLine down to that object's top.
-		changed := true
-		for changed {
-			changed = false
-			for i := 0; i < b.Objects().Len(); i++ {
-				obj := b.Objects().Get(i)
-				top, bottom := objTopBottom(obj)
-				if top < breakLine && bottom > breakLine {
-					// Object crosses the line.
-					if !objCanBreak(obj) {
-						if top < breakLine {
-							breakLine = top
-							changed = true
-							break
-						}
-					}
-				}
-			}
-		}
-
-		// ── build top PreparedBand ────────────────────────────────────────
-		if e.preparedPages != nil {
-			pbTop := &preview.PreparedBand{
-				Name:          b.Name(),
-				Top:           e.curY,
-				Height:        breakLine,
-				NotExportable: !b.Exportable(),
-			}
-			e.splitPopulateTop(b.Objects(), pbTop, breakLine)
-			_ = e.preparedPages.AddBand(pbTop)
-		}
-		e.AdvanceY(breakLine)
-
-		// ── start new page ────────────────────────────────────────────────
+	breakHere := b.CanBreak() && e.FreeSpace() > 0 && height > e.FreeSpace()
+	if !breakHere {
 		e.startNewPageForCurrent()
-
-		// ── build remainder PreparedBand ──────────────────────────────────
-		remainder := height - breakLine
-		if remainder > 0 && e.preparedPages != nil {
-			pbRem := &preview.PreparedBand{
-				Name:          b.Name(),
-				Top:           e.curY,
-				Height:        remainder,
-				NotExportable: !b.Exportable(),
-			}
-			e.splitPopulateBottom(b.Objects(), pbRem, breakLine)
-			_ = e.preparedPages.AddBand(pbRem)
-			e.AdvanceY(remainder)
-		}
-	} else {
-		// Cannot break or already fits — move whole band to the next page.
-		e.startNewPageForCurrent()
-		if e.preparedPages != nil {
-			pb := &preview.PreparedBand{
-				Name:          b.Name(),
-				Top:           e.curY,
-				Height:        height,
-				NotExportable: !b.Exportable(),
-			}
-			e.populateBandObjects(b, pb)
-			_ = e.preparedPages.AddBand(pb)
-		}
-		e.AdvanceY(height)
 	}
+	if e.preparedPages == nil {
+		e.AdvanceY(height)
+		return
+	}
+	pb := &preview.PreparedBand{
+		Name:          b.Name(),
+		Top:           e.curY,
+		Height:        height,
+		NotExportable: !b.Exportable(),
+	}
+	e.populateBandObjects(b, pb)
+	if height > e.FreeSpace() {
+		e.splitPreparedBandAcrossPages(pb, breakHere)
+		return
+	}
+	_ = e.preparedPages.AddBand(pb)
+	e.AdvanceY(height)
 }
 
 // splitPreparedBandAcrossPages splits a PreparedBand whose content exceeds
 // the current page's free space into multiple pages. Objects are partitioned
 // by their vertical position: those fitting above the break line stay on the
 // current page, the rest shift to subsequent pages.
-// C# ref: BreakBand → TableBase.Break() row-level splitting.
-func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand) {
+//
+// When mayMove is true and nothing fits above the first break line, the band is
+// moved to the next page before it is split.
+// C# ref: BreakBand → BandBase.Break(), TableBase.Break() row-level splitting.
+func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, mayMove bool) {
+	startX := e.curX
 	remaining := pb.Height
 	offset := float32(0) // cumulative Y offset into the original band
 	fixedH := pb.FixedHeaderHeight
@@ -142,21 +90,24 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand) {
 		// Objects with IgnoreForRowSnap=true (e.g. full-table-height container
 		// divs like sectionBorder/sectionBg) are excluded so they don't pull
 		// the break line to their top and create empty first-page slices.
-		for _, po := range pb.Objects {
-			if po.IgnoreForRowSnap {
-				continue
-			}
-			objTop := po.Top
-			objBot := po.Top + po.Height
-			if objTop > offset && objTop < breakLine && objBot > breakLine {
-				breakLine = objTop
+		// Lowering the line can make it cross another object, so repeat until it
+		// is stable (C# BandBase.Break). An object that starts at the slice top
+		// cannot be moved further down.
+		for stable := false; !stable; {
+			stable = true
+			for _, po := range pb.Objects {
+				if !po.IgnoreForRowSnap && po.Top > offset && po.Top < breakLine && po.Top+po.Height > breakLine {
+					breakLine = po.Top
+					stable = false
+				}
 			}
 		}
-		if breakLine <= offset {
-			// Safety: if we can't find a good break point, use the original.
-			breakLine = offset + avail
-			if breakLine > offset+remaining {
-				breakLine = offset + remaining
+
+		if isFirst && mayMove {
+			mayMove = false
+			if !anythingFitsAbove(pb, breakLine) {
+				e.startNewPageForCurrent()
+				continue
 			}
 		}
 
@@ -201,6 +152,14 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand) {
 			slice.Objects = append(slice.Objects, clone)
 		}
 
+		// A break can continue in another column.
+		if dx := e.curX - startX; dx != 0 {
+			slice.Left += dx
+			for i := range slice.Objects {
+				slice.Objects[i].Left += dx
+			}
+		}
+
 		_ = e.preparedPages.AddBand(slice)
 		e.AdvanceY(sliceH + headerOffset)
 
@@ -212,6 +171,23 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand) {
 			e.startNewPageForCurrent()
 		}
 	}
+}
+
+// anythingFitsAbove reports whether pb can be broken at breakLine: at least one
+// object ends above the line and none crosses it. Mirrors the result of C#
+// BandBase.Break.
+func anythingFitsAbove(pb *preview.PreparedBand, breakLine float32) bool {
+	fits := false
+	for _, po := range pb.Objects {
+		if po.IgnoreForRowSnap || po.Top >= breakLine {
+			continue
+		}
+		if po.Top+po.Height > breakLine {
+			return false
+		}
+		fits = true
+	}
+	return fits
 }
 
 // objTopBottom returns the Top and Bottom (Top+Height) of any report object
@@ -358,6 +334,7 @@ func (e *ReportEngine) SplitHardPageBreaks(b *band.BandBase) []*band.BandBase {
 			currentPart.SetName(b.Name())
 			currentPart.SetVisible(true)
 			currentPart.SetWidth(b.Width())
+			currentPart.SetCanBreak(b.CanBreak())
 			if isPageBreak && pb.PageBreak() {
 				currentPart.SetStartNewPage(true)
 				currentPart.SetFirstRowStartsNewPage(true)

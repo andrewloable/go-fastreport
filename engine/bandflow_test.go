@@ -466,3 +466,66 @@ func TestFlow_TextAfterMatrixUsesBandRow(t *testing.T) {
 		})
 	}
 }
+
+// â”€â”€ CanBreak (ivs.9) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+func flowTallBand(ds band.DataSource, canBreak bool) *band.DataBand {
+	db := flowDataBand("D", "a", ds)
+	db.SetHeight(1500)
+	db.SetCanBreak(canBreak)
+	for i, text := range []string{"b", "c"} {
+		txt := flowText("D"+text, text)
+		txt.SetTop(float32(600 * (i + 1)))
+		db.Objects().Add(txt)
+	}
+	return db
+}
+
+func TestFlow_CanBreakSplitsTallBand(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1}, []any{2})
+	// The second row fills the rest of page 2 before it breaks.
+	wantFlow(t, flowReport(flowTallBand(ds, true), ds), "a b|c a|b c")
+	// Not breakable: the first row is taller than a page, so it breaks at once;
+	// the second one moves to a new page first.
+	wantFlow(t, flowReport(flowTallBand(ds, false), ds), "a b|c|a b|c")
+}
+
+func TestFlow_BreakMovesBandWhenNothingFits(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1}, []any{2})
+	db := flowDataBand("D", "[A.V]", ds)
+	db.SetHeight(700)
+	db.SetCanBreak(true)
+	db.Objects().Get(0).(*object.TextObject).SetHeight(500)
+	db.Objects().Get(0).(*object.TextObject).SetCanBreak(false)
+	wantFlow(t, flowReport(db, ds), "1|2")
+}
+
+// The part of a broken band on the next column is printed in that column.
+func TestFlow_BreakToNextColumn(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1})
+	r := flowReport(flowTallBand(ds, true), ds)
+	flowColumnPage(r)
+	e := engine.New(r)
+	if err := e.Run(engine.DefaultRunOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got := flowPages(e); got != "CH a b CH c" {
+		t.Fatalf("printed %q", got)
+	}
+	bands := e.PreparedPages().GetPage(0).Bands
+	if last := bands[len(bands)-1]; last.Left <= 0 || last.Objects[0].Left != last.Left {
+		t.Errorf("second part at %v (text %v), want both in column 2", last.Left, last.Objects[0].Left)
+	}
+}
+
+// A band after a broken one follows it directly.
+func TestFlow_BandAfterBrokenBand(t *testing.T) {
+	ds := flowDS(t, "A", "V", []any{1})
+	db := flowTallBand(ds, true)
+	ftr := band.NewDataFooterBand()
+	ftr.SetName("F")
+	ftr.SetHeight(10)
+	ftr.Objects().Add(flowText("FText", "F"))
+	db.SetFooter(ftr)
+	wantFlow(t, flowReport(db, ds), "a b|c F")
+}

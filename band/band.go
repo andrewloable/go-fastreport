@@ -59,7 +59,7 @@ type BandBase struct {
 
 // NewBandBase creates a BandBase with defaults:
 // firstRowStartsNewPage=true, repeatBandNTimes=1, FlagCheckFreeSpace=true,
-// FlagUseStartNewPage=true.
+// FlagUseStartNewPage=true, CanBreak=false.
 //
 // These match the C# BandBase constructor defaults (BandBase.cs line 992-993).
 // Non-service bands (GroupHeader, GroupFooter, DataHeader, DataFooter,
@@ -77,6 +77,7 @@ func NewBandBase() *BandBase {
 		FlagCheckFreeSpace:    true,
 		FlagUseStartNewPage:   true,
 	}
+	b.SetCanBreakDefault(false)
 	return b
 }
 

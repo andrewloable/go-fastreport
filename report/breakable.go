@@ -9,8 +9,12 @@ type BreakableComponent struct {
 	ReportComponentBase
 
 	// canBreak controls whether the engine may split this object at a page boundary.
-	// Defaults to true.
+	// Defaults to true, except for bands (see SetCanBreakDefault).
 	canBreak bool
+
+	// unbreakableDefault is true when CanBreak=false is the default that is not
+	// written to, and is assumed when missing from, a report file.
+	unbreakableDefault bool
 
 	// breakTo is a reference to another BreakableComponent of the same type that
 	// receives the overflowing content when this object is split. Callers must
@@ -35,6 +39,14 @@ func (bc *BreakableComponent) CanBreak() bool { return bc.canBreak }
 
 // SetCanBreak sets the canBreak flag.
 func (bc *BreakableComponent) SetCanBreak(v bool) { bc.canBreak = v }
+
+// SetCanBreakDefault sets CanBreak together with its serialization default.
+// Constructors of types that differ from the BreakableComponent default call it,
+// like the C# BandBase constructor (BandBase.cs line 987).
+func (bc *BreakableComponent) SetCanBreakDefault(v bool) {
+	bc.canBreak = v
+	bc.unbreakableDefault = !v
+}
 
 // BreakTo returns the companion object that receives overflowing content, or nil.
 func (bc *BreakableComponent) BreakTo() *BreakableComponent { return bc.breakTo }
@@ -78,8 +90,8 @@ func (bc *BreakableComponent) Serialize(w Writer) error {
 	if err := bc.ReportComponentBase.Serialize(w); err != nil {
 		return err
 	}
-	if !bc.canBreak {
-		w.WriteBool("CanBreak", false)
+	if bc.canBreak == bc.unbreakableDefault {
+		w.WriteBool("CanBreak", bc.canBreak)
 	}
 	return nil
 }
@@ -89,6 +101,6 @@ func (bc *BreakableComponent) Deserialize(r Reader) error {
 	if err := bc.ReportComponentBase.Deserialize(r); err != nil {
 		return err
 	}
-	bc.canBreak = r.ReadBool("CanBreak", true)
+	bc.canBreak = r.ReadBool("CanBreak", !bc.unbreakableDefault)
 	return nil
 }

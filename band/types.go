@@ -329,6 +329,7 @@ type GroupHeaderBand struct {
 func NewGroupHeaderBand() *GroupHeaderBand {
 	hf := NewHeaderFooterBandBase()
 	hf.FlagIsColumnDependent = true // C# BandBase.IsColumnDependentBand (BandBase.cs line 589)
+	hf.FlagIsGroupHeader = true     // C# "band is GroupHeaderBand"
 	return &GroupHeaderBand{
 		HeaderFooterBandBase: *hf,
 		sortOrder:            SortOrderAscending,

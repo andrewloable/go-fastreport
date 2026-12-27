@@ -5,6 +5,7 @@ import (
 
 	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/data"
+	"github.com/andrewloable/go-fastreport/report"
 )
 
 // initTotals copies the AggregateTotal definitions from the report Dictionary
@@ -24,7 +25,12 @@ func (e *ReportEngine) initTotals() {
 	// Only page-footer totals participate in the StartKeep/EndKeep mechanism;
 	// group-footer totals must not be rolled back by keep-together (C# Total.cs).
 	pageFooterBands := e.collectPageFooterBandNames()
+	hierarchyBands := e.collectHierarchyBandNames()
+	e.hierarchyTotals = make(map[*data.AggregateTotal]map[int]*data.AggregateTotal)
 	for _, at := range e.aggregateTotals {
+		if hierarchyBands[strings.ToLower(at.PrintOn)] {
+			e.hierarchyTotals[at] = make(map[int]*data.AggregateTotal)
+		}
 		at.EndKeep() // a previous run may have stopped while keeping
 		at.Reset()
 		if at.PrintOn != "" {
@@ -48,24 +54,98 @@ func (e *ReportEngine) collectPageFooterBandNames() map[string]bool {
 	}
 	for _, page := range e.report.Pages() {
 		for _, b := range page.AllBands() {
-			switch v := b.(type) {
-			case *band.PageFooterBand:
-				result[strings.ToLower(v.Name())] = true
-			case *band.ColumnFooterBand:
-				result[strings.ToLower(v.Name())] = true
-			default:
-				// Check for HeaderFooterBandBase with RepeatOnEveryPage.
-				type repeatChecker interface {
-					RepeatOnEveryPage() bool
-					Name() string
+			walkBands(b, nil, func(b report.Base, _ *band.DataBand) {
+				switch v := b.(type) {
+				case *band.PageFooterBand:
+					result[strings.ToLower(v.Name())] = true
+				case *band.ColumnFooterBand:
+					result[strings.ToLower(v.Name())] = true
+				default:
+					// Check for HeaderFooterBandBase with RepeatOnEveryPage.
+					type repeatChecker interface {
+						RepeatOnEveryPage() bool
+						Name() string
+					}
+					if rc, ok := b.(repeatChecker); ok && rc.RepeatOnEveryPage() {
+						result[strings.ToLower(rc.Name())] = true
+					}
 				}
-				if rc, ok := b.(repeatChecker); ok && rc.RepeatOnEveryPage() {
-					result[strings.ToLower(rc.Name())] = true
-				}
-			}
+			})
 		}
 	}
 	return result
+}
+
+// collectHierarchyBandNames returns the lower-cased names of the bands inside a
+// hierarchical data band, such as its footer.
+// C# ref: Total.IsInsideHierarchy. ponytail: bands of a subreport are left out.
+func (e *ReportEngine) collectHierarchyBandNames() map[string]bool {
+	result := make(map[string]bool)
+	for _, page := range e.report.Pages() {
+		for _, b := range page.AllBands() {
+			walkBands(b, nil, func(b report.Base, parent *band.DataBand) {
+				if parent != nil && isHierarchical(parent) && b.Name() != "" {
+					result[strings.ToLower(b.Name())] = true
+				}
+			})
+		}
+	}
+	return result
+}
+
+// currentTotal returns the total that counts for at now: totals printed inside a
+// hierarchy have a separate one for each level below the first.
+// C# ref: Total.FindSubTotal.
+func (e *ReportEngine) currentTotal(at *data.AggregateTotal) *data.AggregateTotal {
+	levels := e.hierarchyTotals[at]
+	if levels == nil || e.hierarchyLevel <= 1 {
+		return at
+	}
+	if levels[e.hierarchyLevel] == nil {
+		levels[e.hierarchyLevel] = at.Clone()
+	}
+	return levels[e.hierarchyLevel]
+}
+
+// walkBands calls visit for b and every band inside it, with the data band that
+// contains it (C# BandBase.ParentDataBand, without subreports).
+func walkBands(b report.Base, parent *band.DataBand, visit func(b report.Base, parent *band.DataBand)) {
+	visit(b, parent)
+	if bb := extractBandBase(b); bb != nil && bb.Child() != nil {
+		inside := parent
+		if db, ok := b.(*band.DataBand); ok {
+			inside = db
+		}
+		walkBands(bb.Child(), inside, visit)
+	}
+	switch v := b.(type) {
+	case *band.DataBand:
+		if v.Header() != nil {
+			walkBands(v.Header(), v, visit)
+		}
+		if v.Footer() != nil {
+			walkBands(v.Footer(), v, visit)
+		}
+		for _, sub := range dataBandSubBands(v) {
+			walkBands(sub, v, visit)
+		}
+	case *band.GroupHeaderBand:
+		if v.Header() != nil {
+			walkBands(v.Header(), parent, visit)
+		}
+		if v.Footer() != nil {
+			walkBands(v.Footer(), parent, visit)
+		}
+		if v.GroupFooter() != nil {
+			walkBands(v.GroupFooter(), parent, visit)
+		}
+		if v.NestedGroup() != nil {
+			walkBands(v.NestedGroup(), parent, visit)
+		}
+		if v.Data() != nil {
+			walkBands(v.Data(), parent, visit)
+		}
+	}
 }
 
 // accumulateTotalsForBand adds the current row to the totals whose Evaluator is
@@ -113,7 +193,7 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string, visible bool) {
 			}
 		}
 
-		_ = at.Add(val)
+		_ = e.currentTotal(at).Add(val)
 
 		e.syncTotal(at)
 	}
@@ -124,7 +204,7 @@ func (e *ReportEngine) accumulateTotalsForBand(bandName string, visible bool) {
 func (e *ReportEngine) syncTotal(at *data.AggregateTotal) {
 	if dict := e.report.Dictionary(); dict != nil {
 		if t := dict.FindTotal(at.Name); t != nil {
-			t.Value = at.Value()
+			t.Value = e.currentTotal(at).Value()
 		}
 	}
 }
@@ -142,16 +222,6 @@ func (e *ReportEngine) processTotals(b *band.BandBase, visible bool) {
 		e.accumulateTotalsForBand(b.Name(), visible)
 	}
 	e.resetTotalsForBand(b.Name(), b.Repeated())
-}
-
-// countsHiddenRows reports whether a total counts the rows of db while hidden.
-func (e *ReportEngine) countsHiddenRows(db *band.DataBand) bool {
-	for _, at := range e.aggregateTotals {
-		if at.IncludeInvisibleRows && (at.Evaluator == "" || strings.EqualFold(at.Evaluator, db.Name())) {
-			return true
-		}
-	}
-	return false
 }
 
 // endKeepTotals merges the values collected while keeping into the totals and
@@ -188,7 +258,7 @@ func (e *ReportEngine) resetTotalsForBand(bandName string, repeated bool) {
 		if repeated && !at.ResetOnReprint {
 			continue
 		}
-		at.Reset()
+		e.currentTotal(at).Reset()
 		e.syncTotal(at)
 	}
 }

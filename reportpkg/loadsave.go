@@ -997,6 +997,7 @@ func deserializeRelation(rdr *serial.Reader) *data.Relation {
 		ChildSourceName:   rdr.ReadStr("ChildDataSource", ""),
 		ParentColumnNames: splitComma(rdr.ReadStr("ParentColumns", "")),
 		ChildColumnNames:  splitComma(rdr.ReadStr("ChildColumns", "")),
+		Enabled:           rdr.ReadBool("Enabled", true),
 	}
 	// Drain children (none expected).
 	for {

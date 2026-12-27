@@ -224,7 +224,9 @@ func (e *ReportEngine) collectAllSubreportPageNames() map[string]bool {
 	}
 	for _, pg := range e.report.Pages() {
 		for _, b := range pg.AllBands() {
-			e.scanForSubreportPageNames(b, result)
+			walkBands(b, nil, func(b report.Base, _ *band.DataBand) {
+				e.scanForSubreportPageNames(b, result)
+			})
 		}
 	}
 	return result

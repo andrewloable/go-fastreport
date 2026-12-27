@@ -243,6 +243,9 @@ func (s *relationSerializer) Serialize(w report.Writer) error {
 	if rel.Name != "" {
 		w.WriteStr("Name", rel.Name)
 	}
+	if !rel.Enabled {
+		w.WriteBool("Enabled", false)
+	}
 	// ParentDataSource and ChildDataSource are written by alias/name.
 	// C# ref: FastReport.Data.Relation.Serialize
 	parentName := rel.ParentSourceName

@@ -544,7 +544,10 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 				}
 				// Save original width before building so we can track growth.
 				origWidth := mx.Width()
-				// Build the result table from collected data.
+				// Build the result table from collected data. It replaces the
+				// template, which the next print of the matrix needs again.
+				// C# ref: MatrixObject.SaveState and RestoreState (ResultTable).
+				template := mx.TableBase
 				mx.BuildTemplateMultiLevel()
 				// Apply AutoSize and render cells.
 				// C# ref: CalcWidth sets Width to the actual rendered column sum.
@@ -606,6 +609,7 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 				if mx.Top() > 0 {
 					pb.BackgroundHeight = mx.Top()
 				}
+				mx.TableBase = template
 				// The other objects of the band use the band's data row.
 				e.report.SetCalcContext(savedCalcCtx)
 			}
@@ -1922,7 +1926,7 @@ func (e *ReportEngine) autoManualBuildSimpleRowFirst(tbl *table.TableObject) *ta
 		}
 		if parentDS != nil {
 			rel := data.FindRelation(dict, parentDS, ds)
-			if rel != nil && len(rel.ParentColumns) > 0 {
+			if rel != nil && rel.Enabled && len(rel.ParentColumns) > 0 {
 				parentVals := make([]string, len(rel.ParentColumns))
 				for i, col := range rel.ParentColumns {
 					v, _ := parentDS.GetValue(col)
@@ -2116,7 +2120,7 @@ func (e *ReportEngine) autoManualBuildNestedMasterDetail(tbl *table.TableObject)
 
 		// Init detail DS with master-detail filtering.
 		var detailIterDS data.DataSource = detailDS
-		if rel != nil && len(rel.ParentColumns) > 0 {
+		if rel != nil && rel.Enabled && len(rel.ParentColumns) > 0 {
 			parentVals := make([]string, len(rel.ParentColumns))
 			for i, col := range rel.ParentColumns {
 				v, _ := masterDS.GetValue(col)

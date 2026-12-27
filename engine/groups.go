@@ -216,6 +216,7 @@ func (e *ReportEngine) showGroupTree(root *groupTreeItem) {
 		}()
 	}
 
+	outlines := 0
 	if root.band != nil {
 		// C# ShowGroupTree line 226: position the data source to the correct row
 		// so group header expressions evaluate against the right data.
@@ -235,6 +236,7 @@ func (e *ReportEngine) showGroupTree(root *groupTreeItem) {
 			}
 		}
 		e.showGroupHeader(root.band)
+		outlines = e.openedOutlines
 	}
 
 	if len(root.items) == 0 {
@@ -277,44 +279,34 @@ func (e *ReportEngine) showGroupTree(root *groupTreeItem) {
 
 	if root.band != nil {
 		e.showGroupFooter(root.band)
+		e.popOutlines(outlines)
 	}
 }
 
-// showDataHeader renders the DataHeaderBand of a GroupHeaderBand.
+// showDataHeader renders the group's own DataHeaderBand, which precedes all its
+// instances; the one of the data band is shown per group by RunDataBandRowsKeep.
 // Mirrors C# ShowDataHeader(GroupHeaderBand): shows header, registers reprints.
 func (e *ReportEngine) showDataHeader(header *band.GroupHeaderBand) {
 	header.SetRowNo(0)
-	db := header.Data()
-	if db == nil {
-		return
-	}
-	if hdr := db.Header(); hdr != nil {
+	if hdr := header.Header(); hdr != nil {
 		e.ShowFullBand(&hdr.HeaderFooterBandBase.BandBase)
 		if hdr.RepeatOnEveryPage() {
-			e.AddReprint(&hdr.HeaderFooterBandBase.BandBase)
+			e.AddReprintDataHeader(hdr)
 		}
 	}
-	if ftr := db.Footer(); ftr != nil {
-		if ftr.RepeatOnEveryPage() {
-			e.AddReprint(&ftr.HeaderFooterBandBase.BandBase)
-		}
+	if ftr := header.Footer(); ftr != nil && ftr.RepeatOnEveryPage() {
+		e.AddReprintDataFooter(ftr)
 	}
 }
 
-// showDataFooter renders the DataFooterBand of a GroupHeaderBand.
+// showDataFooter renders the group's own DataFooterBand after its last instance.
 // Mirrors C# ShowDataFooter(GroupHeaderBand): removes reprints.
 func (e *ReportEngine) showDataFooter(header *band.GroupHeaderBand) {
-	db := header.Data()
-	if db == nil {
-		return
-	}
-	if ftr := db.Footer(); ftr != nil {
+	if ftr := header.Footer(); ftr != nil {
 		e.RemoveReprint(&ftr.HeaderFooterBandBase.BandBase)
-	}
-	if ftr := db.Footer(); ftr != nil {
 		e.ShowFullBand(&ftr.HeaderFooterBandBase.BandBase)
 	}
-	if hdr := db.Header(); hdr != nil {
+	if hdr := header.Header(); hdr != nil {
 		e.RemoveReprint(&hdr.HeaderFooterBandBase.BandBase)
 	}
 }
@@ -404,9 +396,6 @@ func (e *ReportEngine) showGroupFooter(header *band.GroupHeaderBand) {
 	if n, ok := ds.(interface{ Next() error }); ok {
 		_ = n.Next()
 	}
-
-	// C#: OutlineUp(header);
-	e.OutlineUp()
 
 	// C#: if (header.KeepTogether) EndKeep();
 	if header.KeepTogether() {

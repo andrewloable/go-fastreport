@@ -1,6 +1,10 @@
 package engine
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/andrewloable/go-fastreport/band"
+)
 
 // outline.go provides AddOutline / OutlineUp / AddBookmark helpers that wrap
 // the PreparedPages outline and bookmark collections.
@@ -29,6 +33,37 @@ func (e *ReportEngine) OutlineUp() {
 		return
 	}
 	e.preparedPages.Outline.LevelUp()
+}
+
+// addBandOutline adds the outline entry of band b. That of a data band or group
+// header stays open for the bands below it; the result reports this.
+// C# ref: ReportEngine.Outline.cs AddBandOutline.
+func (e *ReportEngine) addBandOutline(b *band.BandBase) bool {
+	expr := b.OutlineExpression()
+	if expr == "" || b.Repeated() || e.outputBand != nil {
+		return false
+	}
+	text := e.evalText(expr)
+	if text == "" {
+		return false
+	}
+	e.AddOutline(text)
+	if b.FlagIsDataBand || b.FlagIsGroupHeader {
+		return true
+	}
+	e.OutlineUp()
+	return false
+}
+
+// popOutlines closes n outline entries of a data band or group header, once
+// everything that belongs below them is printed. n is openedOutlines as it was
+// right after the band was shown.
+// C# ref: ReportEngine.Outline.cs OutlineUp(BandBase), which also goes up when
+// the band was hidden and added nothing.
+func (e *ReportEngine) popOutlines(n int) {
+	for ; n > 0; n-- {
+		e.OutlineUp()
+	}
 }
 
 // AddBookmark adds a named navigation bookmark at the current page and Y position.

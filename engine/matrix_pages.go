@@ -116,7 +116,7 @@ func (e *ReportEngine) splitBandHorizontallyForMatrix(pb *preview.PreparedBand) 
 		xShift := fixedRight - groupLeft // shift group objects to start after fixed cols
 
 		// Start a new page (shows page footer on current, page header on new).
-		e.startNewPageForCurrent()
+		e.startNewPage()
 
 		contPb := &preview.PreparedBand{
 			Name:         pb.Name,
@@ -319,7 +319,7 @@ func (e *ReportEngine) splitMatrixAcrossThenDown(pb *preview.PreparedBand) {
 				if e.stopped() {
 					return
 				}
-				e.startNewPageForCurrent()
+				e.startNewPage()
 				if cgIdx == 0 {
 					// First col group of a new row group: capture rowGroupTop from curY
 					// after StartNewPage (= 0 or pageHeaderHeight). Matches C# saveCurY.

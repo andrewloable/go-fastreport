@@ -48,6 +48,7 @@ func newDataBandColumnState(e *ReportEngine, db *band.DataBand) *dataBandColumnS
 // header reprinting). The column state is updated in-place.
 func (e *ReportEngine) showBandInColumn(db *band.DataBand, cs *dataBandColumnState) {
 	bb := &db.BandBase
+	e.openedOutlines = 0
 	if !bb.Visible() {
 		e.processTotals(bb, false)
 		return
@@ -67,6 +68,10 @@ func (e *ReportEngine) showBandInColumn(db *band.DataBand, cs *dataBandColumnSta
 	if cs.colIdx == 0 && bb.FlagCheckFreeSpace && e.FreeSpace() < height {
 		e.startNewPageForCurrent()
 		cs.rowY = e.curY
+	}
+
+	if e.addBandOutline(bb) {
+		e.openedOutlines = 1
 	}
 
 	// Track the tallest band in this column-row.
@@ -247,7 +252,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 	startColumnY := e.curY
 	colIdx := 0
 
-	if maxHeight > e.freeSpace {
+	if maxHeight > e.FreeSpace() {
 		// Not enough space: render rows down-then-across with column/page breaks.
 		// Mirrors C# lines 338-390.
 		for i := 0; i < rowCount && !e.stopped(); i++ {
@@ -263,13 +268,13 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 			e.curX = colPosition(colIdx, colCount, positions) + saveCurX
 
 			// Check if this row fits in the remaining space.
-			if heights[i] > e.freeSpace && i != 0 {
+			if heights[i] > e.FreeSpace() && i != 0 {
 				colIdx++
 				if colIdx >= colCount {
 					// No more columns: start a new page and render remaining rows.
 					colIdx = 0
 					e.curX = saveCurX
-					e.startNewPageForCurrent()
+					e.startNewPage()
 					startColumnY = e.curY
 					// Render remaining rows via recursion (C# calls this method again).
 					if rp, ok := ds.(rowPositioner); ok {
@@ -290,6 +295,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 			}
 
 			e.ShowFullBand(&db.BandBase)
+			e.popOutlines(e.openedOutlines)
 			if i < rowCount-1 {
 				e.nextRow(db, db.RowNo()+1)
 			}
@@ -312,7 +318,7 @@ func (e *ReportEngine) renderDownThenAcross(db *band.DataBand, rowCount int) {
 			e.curX = colPosition(colIdx, colCount, positions) + saveCurX
 
 			e.ShowFullBand(&db.BandBase)
-			e.OutlineUp()
+			e.popOutlines(e.openedOutlines)
 			if e.curY > maxY {
 				maxY = e.curY
 			}

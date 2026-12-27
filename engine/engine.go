@@ -75,6 +75,10 @@ type ReportEngine struct {
 	// absRows holds the number of rows each data band has printed in this pass.
 	absRows map[*band.DataBand]int
 
+	// openedOutlines is the number of outline entries the last shown data band or
+	// group header left open, see popOutlines.
+	openedOutlines int
+
 	// hierarchyLevel is the nesting depth in hierarchical reports.
 	hierarchyLevel int
 
@@ -82,7 +86,7 @@ type ReportEngine struct {
 	hierarchyRowNo string
 
 	// hierarchyIndent is the horizontal indent (in pixels) applied to each band
-	// when rendering a hierarchical DataBand. It equals DataBand.Indent * level.
+	// when rendering a hierarchical DataBand. It equals DataBand.Indent * (level-1).
 	// Mirrors C# ReportEngine.Bands.cs lines 469-476.
 	hierarchyIndent float32
 
@@ -104,6 +108,10 @@ type ReportEngine struct {
 	// They are populated from the report Dictionary at engine start and
 	// accumulated per-row during data band execution.
 	aggregateTotals []*data.AggregateTotal
+
+	// hierarchyTotals holds the totals printed inside a hierarchical band, with
+	// their separate totals per level, see currentTotal.
+	hierarchyTotals map[*data.AggregateTotal]map[int]*data.AggregateTotal
 
 	// startReportFired tracks whether the OnStartReport event has already been fired.
 	startReportFired bool
@@ -318,7 +326,8 @@ func (e *ReportEngine) FirstPass() bool {
 	return !(e.report.DoublePass && e.finalPass)
 }
 
-// HierarchyLevel returns the nesting depth in hierarchical reports (0-based).
+// HierarchyLevel returns the nesting depth in hierarchical reports. The first
+// level is 1.
 func (e *ReportEngine) HierarchyLevel() int { return e.hierarchyLevel }
 
 // HierarchyRowNo returns the dot-separated hierarchy row identifier (e.g. "1.2.3").

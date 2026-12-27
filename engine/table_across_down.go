@@ -110,7 +110,7 @@ func (e *ReportEngine) renderManualBuildAcrossThenDown(
 		// For all row groups after the first, start a new page so that
 		// FreeSpace() returns the full fresh-page height.
 		if !firstRowGroup {
-			e.startNewPageForCurrent()
+			e.startNewPage()
 		}
 
 		avail := e.FreeSpace()
@@ -155,7 +155,7 @@ func (e *ReportEngine) renderManualBuildAcrossThenDown(
 				if e.stopped() {
 					return
 				}
-				e.startNewPageForCurrent()
+				e.startNewPage()
 			}
 
 			pb := &preview.PreparedBand{

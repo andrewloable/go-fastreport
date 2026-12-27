@@ -617,7 +617,7 @@ func TestShowDataBandBody_ResetPageNumber_RowGtOne(t *testing.T) {
 // ── 12: groups.go — showDataHeader RepeatOnEveryPage footer branch ────────────
 
 // TestShowDataHeader_FooterRepeatOnEveryPage exercises the branch where the
-// DataBand's footer has RepeatOnEveryPage=true (adds it to reprint footers).
+// group's own footer has RepeatOnEveryPage=true (adds it to reprint footers).
 func TestShowDataHeader_FooterRepeatOnEveryPage(t *testing.T) {
 	e := newCovEngine(t)
 
@@ -629,13 +629,13 @@ func TestShowDataHeader_FooterRepeatOnEveryPage(t *testing.T) {
 	db := band.NewDataBand()
 	db.SetName("DBWithRepeatFtr")
 	db.SetHeight(10)
-	db.SetFooter(ftr)
 
 	gh := band.NewGroupHeaderBand()
 	gh.SetName("GHWithRepeatFtr")
 	gh.SetVisible(true)
 	gh.SetHeight(10)
 	gh.SetData(db)
+	gh.SetFooter(ftr)
 
 	beforeFooters := len(e.reprintFooters)
 	e.showDataHeader(gh)

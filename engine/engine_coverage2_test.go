@@ -141,6 +141,7 @@ func TestApplyRelationFilters_ParentNotDataDS(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "CustToOrders",
 		ParentDataSource: masterDS,
 		ChildDataSource:  detailDS,
@@ -203,6 +204,7 @@ func TestApplyRelationFilters_ChildDSNil_AliasResolution(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "ParentChild",
 		ParentDataSource: masterDS,
 		ChildDataSource:  childDS,
@@ -314,6 +316,7 @@ func TestApplyRelationFilters_EmptyParentColumns(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "EmptyColsRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  childDS,
@@ -363,6 +366,7 @@ func TestApplyRelationFilters_SubBandNotDataBand(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "NonDBRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  masterDS, // same, doesn't matter
@@ -410,6 +414,7 @@ func TestApplyRelationFilters_ChildNotDataDS(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "ChildNotDSRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  masterDS,

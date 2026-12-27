@@ -53,6 +53,7 @@ func TestRelation_MasterDetail_BasicFiltering(t *testing.T) {
 
 	// Relation: Customers.CustomerID -> Orders.CustomerID
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "CustomersOrders",
 		ParentDataSource: masterDS,
 		ChildDataSource:  detailDS,
@@ -136,6 +137,7 @@ func TestRelation_MasterDetail_AllMastersHaveDetails(t *testing.T) {
 	}
 
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "Rel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  detailDS,

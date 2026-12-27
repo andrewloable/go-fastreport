@@ -30,9 +30,17 @@ func (e *ReportEngine) NeedKeepFirstRowGroup(groupBand *band.GroupHeaderBand) bo
 	if groupBand.KeepWithData() {
 		return true
 	}
-	db := groupBand.Data()
+	db := groupBand.GroupDataBand()
 	if db != nil && db.Header() != nil && db.Header().KeepWithData() {
 		return true
+	}
+	// The first instance follows the header of the outer group.
+	if groupBand.IsFirstRow() {
+		for i, g := range e.groupStack {
+			if g == groupBand && i+1 < len(e.groupStack) && e.groupStack[i+1].NestedGroup() == groupBand {
+				return e.NeedKeepFirstRowGroup(e.groupStack[i+1])
+			}
+		}
 	}
 	return false
 }

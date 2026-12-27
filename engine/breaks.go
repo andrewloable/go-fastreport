@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/band"
+	"github.com/andrewloable/go-fastreport/matrix"
 	"github.com/andrewloable/go-fastreport/object"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
@@ -35,7 +36,7 @@ func (e *ReportEngine) BreakBand(b *band.BandBase) {
 	}
 	e.populateBandObjects(b, pb)
 	if height > e.FreeSpace() {
-		e.splitPreparedBandAcrossPages(pb, breakHere)
+		e.splitPreparedBandAcrossPages(pb, breakHere, e.startNewPageForCurrent)
 		return
 	}
 	_ = e.preparedPages.AddBand(pb)
@@ -48,9 +49,9 @@ func (e *ReportEngine) BreakBand(b *band.BandBase) {
 // current page, the rest shift to subsequent pages.
 //
 // When mayMove is true and nothing fits above the first break line, the band is
-// moved to the next page before it is split.
+// moved to the next page before it is split. nextPage ends the page or column.
 // C# ref: BreakBand → BandBase.Break(), TableBase.Break() row-level splitting.
-func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, mayMove bool) {
+func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, mayMove bool, nextPage func()) {
 	startX := e.curX
 	remaining := pb.Height
 	offset := float32(0) // cumulative Y offset into the original band
@@ -111,7 +112,7 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 		if isFirst && mayMove {
 			mayMove = false
 			if !anythingFitsAbove(pb, breakLine) {
-				e.startNewPageForCurrent()
+				nextPage()
 				continue
 			}
 		}
@@ -187,9 +188,21 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 		isFirst = false
 
 		if remaining > 0 {
-			e.startNewPageForCurrent()
+			nextPage()
 		}
 	}
+}
+
+// hasResultTable reports whether b holds a matrix, which C# prints as a
+// TableResult with its own page breaks (GeneratePages).
+func hasResultTable(b *band.BandBase) bool {
+	for i := 0; i < b.Objects().Len(); i++ {
+		switch b.Objects().Get(i).(type) {
+		case *matrix.MatrixObject, *object.AdvMatrixObject:
+			return true
+		}
+	}
+	return false
 }
 
 // anythingFitsAbove reports whether pb can be broken at breakLine: at least one

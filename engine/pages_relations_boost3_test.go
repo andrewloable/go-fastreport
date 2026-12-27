@@ -149,6 +149,7 @@ func TestApplyRelationFilters_SubBandNotDataBandDirect(t *testing.T) {
 
 	// Add a dummy relation so the dict.Relations() check passes.
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "DummyRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  masterDS,
@@ -213,6 +214,7 @@ func TestApplyRelationFilters_RelNilForChild(t *testing.T) {
 
 	// Relation between masterDS and thirdDS — NOT between masterDS and childDS.
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "MasterThirdRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  thirdDS,
@@ -285,6 +287,7 @@ func TestApplyRelationFilters_ChildAliasResolved(t *testing.T) {
 
 	// Relation linking master → child data sources.
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "AliasRel",
 		ParentDataSource: masterDS,
 		ChildDataSource:  childDS,
@@ -389,6 +392,7 @@ func TestApplyRelationFilters_ThreeLevelNestedMasterDetail(t *testing.T) {
 
 	// ── Relations ──────────────────────────────────────────────────────────────
 	relEmpOrd := &data.Relation{
+		Enabled:          true,
 		Name:             "EmpOrd",
 		ParentDataSource: empDS,
 		ChildDataSource:  ordDS,
@@ -396,6 +400,7 @@ func TestApplyRelationFilters_ThreeLevelNestedMasterDetail(t *testing.T) {
 		ChildColumns:     []string{"EmployeeID"},
 	}
 	relOrdDet := &data.Relation{
+		Enabled:          true,
 		Name:             "OrdDet",
 		ParentDataSource: ordDS,
 		ChildDataSource:  detDS,

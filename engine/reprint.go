@@ -21,13 +21,13 @@ func (e *ReportEngine) initReprint() {
 // DataHeader and GroupHeader bands are treated as "headers" (printed at the
 // top of the new page); everything else is a footer (printed before the page break).
 //
-// Mirrors C# AddReprint: saves current originX (curX) as ReprintOffset.
+// Mirrors C# AddReprint: saves current originX as ReprintOffset.
 func (e *ReportEngine) AddReprint(b *band.BandBase) {
 	// Save current offset and use it later when reprinting a band.
 	// It is required when printing subreports (C# line: band.ReprintOffset = originX).
-	b.SetReprintOffset(e.curX)
+	b.SetReprintOffset(e.originX)
 
-	entry := reprintEntry{b: b, originX: e.curX}
+	entry := reprintEntry{b: b, originX: e.originX}
 	if e.keeping {
 		e.keepReprintFooters = append(e.keepReprintFooters, entry)
 		return
@@ -40,9 +40,9 @@ func (e *ReportEngine) AddReprint(b *band.BandBase) {
 // This should be used instead of AddReprint when the concrete type is available.
 func (e *ReportEngine) addReprintBand(b *band.BandBase, isHeader bool) {
 	// Save current offset for subreport reprinting (C# line: band.ReprintOffset = originX).
-	b.SetReprintOffset(e.curX)
+	b.SetReprintOffset(e.originX)
 
-	entry := reprintEntry{b: b, originX: e.curX}
+	entry := reprintEntry{b: b, originX: e.originX}
 	if e.keeping {
 		if isHeader {
 			e.keepReprintHeaders = append(e.keepReprintHeaders, entry)
@@ -120,16 +120,16 @@ func removeReprintEntry(list []reprintEntry, b *band.BandBase) []reprintEntry {
 // each band, restores originX from band.ReprintOffset, shows the band, then
 // resets Repeated=false.
 func (e *ReportEngine) ShowReprintHeaders() {
-	saveCurX := e.curX
+	saveOriginX := e.originX
 
 	for _, entry := range e.reprintHeaders {
 		entry.b.SetRepeated(true)
-		e.curX = entry.b.ReprintOffset()
+		e.originX = entry.b.ReprintOffset()
 		e.ShowFullBand(entry.b)
 		entry.b.SetRepeated(false)
 	}
 
-	e.curX = saveCurX
+	e.originX = saveOriginX
 }
 
 // ShowReprintFooters renders the registered footer bands (in reverse order)
@@ -144,20 +144,20 @@ func (e *ReportEngine) ShowReprintFooters() {
 // reverse order), sets Repeated, disables FlagCheckFreeSpace, restores originX
 // from ReprintOffset, shows the band, then restores all flags.
 func (e *ReportEngine) showReprintFootersWithFlag(repeated bool) {
-	saveCurX := e.curX
+	saveOriginX := e.originX
 
 	// Show footers in reverse order (C# iterates from Count-1 to 0).
 	for i := len(e.reprintFooters) - 1; i >= 0; i-- {
 		b := e.reprintFooters[i].b
 		b.SetRepeated(repeated)
-		b.FlagCheckFreeSpace = false
-		e.curX = b.ReprintOffset()
+		setCheckFreeSpace(b, false)
+		e.originX = b.ReprintOffset()
 		e.ShowFullBand(b)
 		b.SetRepeated(false)
-		b.FlagCheckFreeSpace = true
+		setCheckFreeSpace(b, true)
 	}
 
-	e.curX = saveCurX
+	e.originX = saveOriginX
 }
 
 // startKeepReprint clears the keep-scoped reprint lists.

@@ -448,29 +448,9 @@ func (r *Report) injectRelatedFields(env expr.Env, currentDS data.DataSource) {
 		}
 
 		// Seek parentDS to the row whose parent join-key columns match childVals.
-		if err := parentDS.First(); err != nil {
-			continue
-		}
-		found := false
-		for !parentDS.EOF() {
-			match := true
-			for i, col := range parentCols {
-				v, _ := parentDS.GetValue(col)
-				if fmt.Sprintf("%v", v) != childVals[i] {
-					match = false
-					break
-				}
-			}
-			if match {
-				found = true
-				break
-			}
-			if err := parentDS.Next(); err != nil {
-				break
-			}
-		}
-
+		restore, found := seekRow(parentDS, parentCols, childVals)
 		if !found {
+			restore()
 			continue
 		}
 
@@ -490,6 +470,7 @@ func (r *Report) injectRelatedFields(env expr.Env, currentDS data.DataSource) {
 		if len(env) > 0 {
 			r.injectRelatedFieldsFrom(env, parentDS, parentAlias, currentAlias)
 		}
+		restore()
 	}
 }
 
@@ -545,29 +526,9 @@ func (r *Report) injectRelatedFieldsFrom(env expr.Env, parentDS data.DataSource,
 			childVals[i] = fmt.Sprintf("%v", v)
 		}
 
-		if err := grandParentDS.First(); err != nil {
-			continue
-		}
-		found := false
-		for !grandParentDS.EOF() {
-			match := true
-			for i, col := range parentCols {
-				v, _ := grandParentDS.GetValue(col)
-				if fmt.Sprintf("%v", v) != childVals[i] {
-					match = false
-					break
-				}
-			}
-			if match {
-				found = true
-				break
-			}
-			if err := grandParentDS.Next(); err != nil {
-				break
-			}
-		}
-
+		restore, found := seekRow(grandParentDS, parentCols, childVals)
 		if !found {
+			restore()
 			continue
 		}
 
@@ -580,5 +541,38 @@ func (r *Report) injectRelatedFieldsFrom(env expr.Env, parentDS data.DataSource,
 				env[key] = val
 			}
 		}
+		restore()
 	}
+}
+
+// seekRow positions ds on the first row whose columns have the given values and
+// reports whether there is one. restore puts ds back on its row: a band may be
+// running over it. C# looks up parent rows without changing CurrentRowNo
+// (DataSourceBase.FindParentRow).
+func seekRow(ds data.DataSource, columns, values []string) (restore func(), found bool) {
+	saved := ds.CurrentRowNo()
+	restore = func() {
+		if p, ok := ds.(interface{ SetCurrentRowNo(int) }); ok {
+			p.SetCurrentRowNo(saved)
+			return
+		}
+		if saved < 0 || ds.First() != nil {
+			return
+		}
+		for ds.CurrentRowNo() < saved && ds.Next() == nil {
+		}
+	}
+	for err := ds.First(); err == nil && !ds.EOF(); err = ds.Next() {
+		match := true
+		for i, col := range columns {
+			if v, _ := ds.GetValue(col); i >= len(values) || fmt.Sprintf("%v", v) != values[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return restore, true
+		}
+	}
+	return restore, false
 }

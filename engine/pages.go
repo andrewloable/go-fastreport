@@ -89,6 +89,9 @@ func (e *ReportEngine) startPage(pg *reportpkg.ReportPage, isFirst bool) {
 	}
 
 	// Page-level outline entry.
+	if isFirst {
+		e.OutlineRoot()
+	}
 	if pg.OutlineExpression != "" {
 		text := e.evalText(pg.OutlineExpression)
 		if text != "" {
@@ -133,34 +136,33 @@ func (e *ReportEngine) startPage(pg *reportpkg.ReportPage, isFirst bool) {
 //
 // Matches C# EndLastPage / EndPage flow:
 //   - EndLastPage (isLast=true): fires ColumnFinished event, shows
-//     ReportSummary (which internally triggers ColumnFooter in
-//     AddToPreparedPages) OR shows ColumnFooter if no ReportSummary,
+//     ReportSummary (which prints the ColumnFooter first, see
+//     showFootersBeforeSummary) OR shows ColumnFooter if no ReportSummary,
 //     then shows PageFooter.
 //   - EndPage (isLast=false): fires PageFinished event, shows PageFooter,
 //     then optionally starts the next page. As in C#, the page after the
 //     page limit is still started: it takes the bands that end the run and is
 //     removed by limitPreparedPages.
 //
-// PageFooter and ReportSummary always span the full page width, so curX is
-// reset to 0 before rendering them to prevent the column X offset from
-// being applied to their objects.
+// PageFooter always spans the full page width, so curX is reset to 0 before
+// rendering it to prevent the column X offset from being applied to its objects.
+// ReportSummary and ColumnFooter stay in the current column.
 func (e *ReportEngine) endPage(pg *reportpkg.ReportPage, isLast bool) {
 	if isLast {
 		// C# EndLastPage: fire ColumnFinished event first.
 		e.OnStateChanged(pg, EngineStateColumnFinished)
 
-		// Full-page bands must not inherit any column X offset.
-		savedX := e.curX
-		e.curX = 0
-
-		if pg.ReportSummary() != nil {
-			// Do not show column footer here — C# handles it inside
-			// AddToPreparedPages when processing ReportSummaryBand.
-			e.showBand(pg.ReportSummary())
+		if rs := pg.ReportSummary(); rs != nil {
+			// Do not show column footer here: showFullBandOnce does, as in C#
+			// AddToPreparedPages.
+			e.ShowFullBand(&rs.BandBase)
 		} else {
 			e.showBand(pg.ColumnFooter())
 		}
 
+		// Full-page bands must not inherit any column X offset.
+		savedX := e.curX
+		e.curX = 0
 		e.showBand(pg.PageFooter())
 		e.curX = savedX
 	} else {
@@ -285,8 +287,9 @@ func (e *ReportEngine) startColumn(pg *reportpkg.ReportPage) {
 	e.OnStateChanged(pg, EngineStateColumnStarted)
 }
 
-// endColumn finalises the current column. If there are more columns, advance to the
-// next column; otherwise end the page and start a new one.
+// endColumn finalises the current column. If there are more columns, it advances to
+// the next column and returns true; otherwise the caller ends the page and starts a
+// new one.
 //
 // Matches C# EndColumn flow:
 //  1. Fire ColumnFinished event
@@ -298,10 +301,7 @@ func (e *ReportEngine) startColumn(pg *reportpkg.ReportPage) {
 //  7. If curColumn == 0 -> EndPage else StartColumn
 //  8. If keeping, PasteObjects (done by the caller, startNewPageForCurrent)
 func (e *ReportEngine) endColumn(pg *reportpkg.ReportPage) bool {
-	cols := pg.Columns.Count
-	if cols <= 1 {
-		return false
-	}
+	cols := max(pg.Columns.Count, 1)
 	// Step 1: fire ColumnFinished event.
 	e.OnStateChanged(pg, EngineStateColumnFinished)
 
@@ -354,6 +354,11 @@ func (e *ReportEngine) showBand(b report.Base) {
 		return
 	}
 
+	// C# runs the script handler in BandBase.SaveState, before it looks at Visible.
+	if bb := extractBandBase(b); bb != nil {
+		e.fireBandScript(bb)
+	}
+
 	// Visibility check: evaluate VisibleExpression first (overrides static Visible),
 	// mirroring C# CanPrint() in ReportEngine.Bands.cs (line 259) which calls
 	// engine.CanPrint(band) inside PreparedPage.DoAdd and GetBandHeightWithChildren.
@@ -369,11 +374,13 @@ func (e *ReportEngine) showBand(b report.Base) {
 				visible := v.CalcVisibleExpression(expr, e.calcVisible)
 				if !visible {
 					e.processTotals(extractBandBase(b), false)
+					e.showChildOf(b)
 					return
 				}
 			}
 		} else if !v.Visible() {
 			e.processTotals(extractBandBase(b), false)
+			e.showChildOf(b)
 			return
 		}
 	}
@@ -384,6 +391,7 @@ func (e *ReportEngine) showBand(b report.Base) {
 	height := e.CalcBandHeight(b)
 	if height <= 0 {
 		e.processTotals(extractBandBase(b), true)
+		e.showChildOf(b)
 		return
 	}
 
@@ -507,13 +515,25 @@ func (e *ReportEngine) showBand(b report.Base) {
 	}
 
 	e.processTotals(extractBandBase(b), true)
+	e.showChildOf(b)
+}
 
-	// C# ShowBand calls ShowChildBand after the parent band has been rendered.
-	// This ensures the ChildBand (e.g. ReportTitleBand's Child1) appears
-	// immediately after its parent at the current CurY position.
-	// C# ref: ReportEngine.Bands.cs ShowBand → ShowChildBand(band).
+// showChildOf shows the child band of a band printed by showBand.
+//
+// C# ShowBand calls ShowChildBand after the parent band has been rendered, also
+// when the parent is hidden. This ensures the ChildBand (e.g. ReportTitleBand's
+// Child1) appears immediately after its parent at the current CurY position.
+// C# ref: ReportEngine.Bands.cs ShowBand → ShowChildBand(band).
+func (e *ReportEngine) showChildOf(b report.Base) {
 	if bb := extractBandBase(b); bb != nil {
 		if child := bb.Child(); child != nil {
+			// Children of page and column bands belong to the reserved space.
+			// C# ref: AddToPreparedPages, isPageBand and isColumnBand.
+			switch b.(type) {
+			case *band.PageHeaderBand, *band.PageFooterBand, *band.OverlayBand, *band.ColumnHeaderBand, *band.ColumnFooterBand:
+				setCheckFreeSpace(&child.BandBase, false)
+				defer setCheckFreeSpace(&child.BandBase, true)
+			}
 			e.ShowFullBand(&child.BandBase)
 		}
 	}
@@ -694,12 +714,8 @@ func (e *ReportEngine) runBands(bands []report.Base) error {
 		}
 		switch v := b.(type) {
 		case *band.DataBand:
-			// Skip invisible DataBands (e.g. drill-down groups where the data band
-			// is hidden by default and shown only on interactive click), unless a
-			// total counts their rows.
-			if !v.Visible() && !e.countsHiddenRows(v) {
-				continue
-			}
+			// A hidden band still runs, as in C#: its child, header, footer and
+			// detail bands print, and totals can count its rows.
 			if err := e.RunDataBandFull(v); err != nil {
 				return err
 			}

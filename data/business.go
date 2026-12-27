@@ -151,6 +151,16 @@ func (b *BusinessObjectDataSource) Prior() { b.rowIdx-- }
 // it renders only the first group of a grouped report.
 func (b *BusinessObjectDataSource) SetCurrentRowNo(n int) { b.rowIdx = n }
 
+// SortRows reorders the rows by the given columns. It makes DataBand.SetSort work
+// on a band outside a group. The slice of the caller is not changed.
+func (b *BusinessObjectDataSource) SortRows(specs []SortSpec) {
+	keys := make([]SortKey, len(specs))
+	for i, s := range specs {
+		keys[i] = SortKey{Column: s.Column, Descending: s.Descending}
+	}
+	b.MultiSortRows(keys)
+}
+
 // MultiSortRows reorders rows using all keys in a single stable pass, so that
 // group-header conditions and DataBand sort specs are applied together.
 // Mirrors BaseDataSource.MultiSortRows — C# DataSourceBase.cs RowComparer.Compare.

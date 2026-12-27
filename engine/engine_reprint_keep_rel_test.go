@@ -141,6 +141,7 @@ func TestApplyRelationFilters_MasterDetail(t *testing.T) {
 
 	// Create a relation linking Orders.OrderID → Items.OrderID.
 	rel := &data.Relation{
+		Enabled:          true,
 		Name:             "OrdersToItems",
 		ParentDataSource: masterDS,
 		ChildDataSource:  detailDS,

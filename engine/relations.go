@@ -59,7 +59,7 @@ func (e *ReportEngine) applyRelationFilters(parent *band.DataBand, subBands []re
 
 		// Find a relation linking parent → child data sources.
 		rel := data.FindRelation(dict, parentFullDS, childFullDS)
-		if rel == nil {
+		if rel == nil || !rel.Enabled { // C# DataSourceBase.InitShared
 			continue
 		}
 		if len(rel.ParentColumns) == 0 {

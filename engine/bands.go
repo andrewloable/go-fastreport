@@ -400,29 +400,58 @@ func (e *ReportEngine) AddBandToPreparedPages(b *band.BandBase) bool {
 	return true
 }
 
-// startNewPageForCurrent ends the current column (or page) and starts the
-// next one. When the current page template has multiple columns and there is
-// a next column available, the engine advances to that column rather than
-// starting a new page.
+// startNewPageForCurrent ends the current column with its footers and starts the
+// next column, or a new page after the last one. Mirrors C# EndColumn.
 func (e *ReportEngine) startNewPageForCurrent() {
 	if e.currentPage == nil {
 		return
 	}
 	// Cut any kept bands before breaking to a new column/page.
 	e.CheckKeepTogether()
-
-	// For multi-column layouts, try advancing to the next column first.
-	if e.currentPage.Columns.Count > 1 {
-		if e.endColumn(e.currentPage) {
-			// Successfully advanced to the next column on the same page.
-			e.FinishKeepTogether()
-			return
-		}
+	if !e.endColumn(e.currentPage) {
+		// No more columns: start a new page.
+		e.endPage(e.currentPage, false)
+		e.startPage(e.currentPage, false)
 	}
-	// No more columns (or single-column page): start a new page.
+	e.FinishKeepTogether()
+}
+
+// startNewPage ends the page without ending the column: the column footer and the
+// repeated footers are not printed. C# breaks matrices and down-then-across bands
+// this way (ReportEngine.StartNewPage, which calls EndPage).
+func (e *ReportEngine) startNewPage() {
+	if e.currentPage == nil {
+		return
+	}
+	e.CheckKeepTogether()
 	e.endPage(e.currentPage, false)
 	e.startPage(e.currentPage, false)
 	e.FinishKeepTogether()
+}
+
+// setCheckFreeSpace sets FlagCheckFreeSpace of b and its child bands.
+// C# ref: BandBase.FlagCheckFreeSpace.
+func setCheckFreeSpace(b *band.BandBase, v bool) {
+	for b != nil {
+		b.FlagCheckFreeSpace = v
+		child := b.Child()
+		if child == nil {
+			return
+		}
+		b = &child.BandBase
+	}
+}
+
+// isReportSummary reports whether b is the report summary of the current page.
+func (e *ReportEngine) isReportSummary(b *band.BandBase) bool {
+	return e.currentPage != nil && e.currentPage.ReportSummary() != nil && b == &e.currentPage.ReportSummary().BandBase
+}
+
+// showFootersBeforeSummary prints the footers that end the last column. The report
+// summary follows them. C# ref: AddToPreparedPages, isReportSummary.
+func (e *ReportEngine) showFootersBeforeSummary(repeated bool) {
+	e.showReprintFootersWithFlag(repeated)
+	e.showBand(e.currentPage.ColumnFooter())
 }
 
 // ── ShowFullBand ──────────────────────────────────────────────────────────────
@@ -437,12 +466,50 @@ func (e *ReportEngine) ShowFullBand(b *band.BandBase) {
 	if n <= 0 {
 		n = 1
 	}
+	outlines := 0
 	for i := 0; i < n; i++ {
-		e.showFullBandOnce(b)
+		if e.showFullBandOnce(b) {
+			outlines++
+		}
+	}
+	if b.FlagIsDataBand || b.FlagIsGroupHeader {
+		e.openedOutlines = outlines
 	}
 }
 
-func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
+// childFollows reports whether the child band is shown after b. A child used to
+// fill empty space or missing rows is shown elsewhere. C# ref: ShowBand, showChild.
+func childFollows(b *band.BandBase) bool {
+	child := b.Child()
+	return child != nil &&
+		!child.FillUnusedSpace &&
+		!(b.FlagIsDataBand && child.CompleteToNRows > 0) &&
+		!(b.FlagIsDataBand && child.PrintIfDatabandEmpty)
+}
+
+// skipHiddenBand does what C# ShowBand still does for a band that is not visible:
+// it updates the totals and shows the child band.
+func (e *ReportEngine) skipHiddenBand(b *band.BandBase) {
+	e.processTotals(b, false)
+	if !childFollows(b) {
+		return
+	}
+	if b.KeepChild() {
+		e.startKeepBand(b)
+	}
+	e.ShowFullBand(&b.Child().BandBase)
+	if b.KeepChild() {
+		e.EndKeep()
+	}
+}
+
+// showFullBandOnce shows b and its child band. It reports whether it left an
+// outline entry open, see addBandOutline.
+func (e *ReportEngine) showFullBandOnce(b *band.BandBase) (openOutline bool) {
+	// C# runs the script handler in BandBase.SaveState, before it looks at Visible,
+	// so it also runs for a hidden band.
+	e.fireBandScript(b)
+
 	// Evaluate VisibleExpression on the band itself, mirroring C# CanPrint()
 	// (ReportEngine.Bands.cs line 259) which is called on the band by
 	// PreparedPage.DoAdd() and GetBandHeightWithChildren(). When a
@@ -453,26 +520,17 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 		if e.report != nil {
 			visible := b.CalcVisibleExpression(expr, e.calcVisible)
 			if !visible {
-				e.processTotals(b, false)
-				return
+				e.skipHiddenBand(b)
+				return false
 			}
 		}
 	} else if !b.Visible() {
-		e.processTotals(b, false)
-		return
+		e.skipHiddenBand(b)
+		return false
 	}
 
-	// Determine whether the child band should be shown after this band.
-	// Mirrors the C# ShowBand(band, getData) child-filtering logic:
-	//   showChild = child != null
-	//     && !(band is DataBand && child.CompleteToNRows > 0)
-	//     && !child.FillUnusedSpace
-	//     && !(band is DataBand && child.PrintIfDatabandEmpty)
 	child := b.Child()
-	showChild := child != nil &&
-		!child.FillUnusedSpace &&
-		!(b.FlagIsDataBand && child.CompleteToNRows > 0) &&
-		!(b.FlagIsDataBand && child.PrintIfDatabandEmpty)
+	showChild := childFollows(b)
 
 	// KeepChild: start a keep scope so parent + child stay on the same page.
 	if showChild && b.KeepChild() {
@@ -482,10 +540,6 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 	// Fire BeforePrint before any rendering takes place, mirroring the
 	// C# ReportEngine.ShowBand which calls band.OnBeforePrint first.
 	b.FireBeforePrint()
-	// Fire any compiled C# script BeforePrint handler for this band.
-	// Must run after FireBeforePrint so script results are in scope for
-	// subsequent expression evaluation (e.g. [total] in Text objects).
-	e.fireBandScript(b)
 	b.FireBeforeLayout()
 
 	// Apply EvenStyle for alternating data rows.
@@ -496,19 +550,6 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 	evenStyleApplied := e.applyBandEvenStyle(b)
 	if evenStyleApplied {
 		defer e.restoreBandEvenStyle(b)
-	}
-
-	// Populate outline entry if band has an OutlineExpression and is not a
-	// reprinted/repeated band. Mirrors C# AddBandOutline: !band.Repeated check.
-	// C# ref: ReportEngine.Outline.cs AddBandOutline (line 29):
-	//   if (band.Visible && !IsNullOrEmpty(band.OutlineExpression) && !band.Repeated)
-	addedOutline := false
-	if expr := b.OutlineExpression(); expr != "" && !b.Repeated() {
-		text := e.evalText(expr)
-		if text != "" {
-			e.AddOutline(text)
-			addedOutline = true
-		}
 	}
 
 	height := e.CalcBandHeight(b)
@@ -523,14 +564,23 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 		height = manualTop
 	}
 
+	isSummary := e.outputBand == nil && e.isReportSummary(b)
+
 	if height <= 0 {
+		if isSummary {
+			e.showFootersBeforeSummary(false)
+		}
+		openOutline = e.addBandOutline(b)
 		b.FireAfterLayout()
 		b.FireAfterPrint()
 		e.processTotals(b, true)
-		if addedOutline {
-			e.OutlineUp()
+		if showChild {
+			e.ShowFullBand(&child.BandBase)
+			if b.KeepChild() {
+				e.EndKeep()
+			}
 		}
-		return
+		return openOutline
 	}
 
 	// Check free space (skipped when rendering into a parent band via PrintOnParent).
@@ -545,6 +595,12 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 		if !breakHere {
 			e.startNewPageForCurrent()
 		}
+	}
+	if isSummary {
+		if !breakHere && e.currentPage.ReportSummary().KeepWithData() {
+			e.EndKeep()
+		}
+		e.showFootersBeforeSummary(breakHere)
 	}
 
 	// FillUnusedSpace: if the child band has FillUnusedSpace, repeatedly show
@@ -582,6 +638,9 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 			e.curY -= e.GetBandHeightWithChildren(b)
 		}
 	}
+
+	// The entry points to the place found above. C# ref: AddToPreparedPages.
+	openOutline = e.addBandOutline(b)
 
 	if e.outputBand != nil {
 		// PrintOnParent mode: merge this subreport band's objects directly into
@@ -721,7 +780,17 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 				}
 				e.pendingHSplit = nil
 			} else if pb.Height > e.FreeSpace() && e.FreeSpace() > 0 && e.pageHeight > 0 {
-				e.splitPreparedBandAcrossPages(pb, breakHere)
+				nextPage := e.startNewPageForCurrent
+				switch {
+				case hasResultTable(b):
+					nextPage = e.startNewPage
+				case isSummary:
+					nextPage = func() {
+						e.startNewPageForCurrent()
+						e.showFootersBeforeSummary(false)
+					}
+				}
+				e.splitPreparedBandAcrossPages(pb, breakHere, nextPage)
 				// curY has been advanced slice by slice.
 				height = 0
 			} else {
@@ -782,10 +851,7 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) {
 			e.EndKeep()
 		}
 	}
-
-	if addedOutline {
-		e.OutlineUp()
-	}
+	return openOutline
 }
 
 // ── Band height helpers ──────────────────────────────────────────────────────

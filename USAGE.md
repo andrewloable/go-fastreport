@@ -464,6 +464,9 @@ dict.ResolveRelations() // resolves the names to DataSource pointers
 detail.SetRelationName("OrderItems") // on the nested DataBand
 ```
 
+`Enabled: true` is required (`data.NewRelation()` sets it): the detail band prints
+all its rows under every master row when the relation is disabled.
+
 ---
 
 ## Parameters and expressions
@@ -500,7 +503,7 @@ Evaluate directly if you need a value in Go: `r.Calc("[Orders.Amount]")` returns
 | `PageNofM` | the string `"Page 3 of 7"` |
 | `Date`, `Time`, `Now` | report run timestamp |
 | `Row#`, `AbsRow#` | row counters (in-group, absolute) |
-| `HierarchyLevel`, `HierarchyRow#` | hierarchical band state |
+| `HierarchyLevel`, `HierarchyRow#` | hierarchical band: level (the first is 1), row number like `1.2.1` |
 
 `Page [Page] of [TotalPages]` renders `Page 1 of 1`. `[PageN]` already contains
 the word "Page" — do not prefix it.
@@ -576,8 +579,8 @@ db.SetPrintIfDSEmpty(true)                                   // print once with 
 db.Columns().SetCount(3)                                     // multi-column layout
 ```
 
-`SetSort` takes plain columns. On a band outside a group it has no effect on
-`RegisterData` sources: sort the slice before you register it.
+`SetSort` takes plain columns, not calculated expressions. It does not change the
+order of the slice you registered with `RegisterData`.
 
 ---
 
@@ -932,8 +935,9 @@ run.
 ## Known limitations
 
 - **`.frx` scripts run only in small part.** Of a C# `ScriptText`, the engine runs
-  `BeforePrint` handlers of data, group, header/footer and child bands (they can
-  set class fields, which texts show as `[field]`), `BeforePrint` handlers of
+  `BeforePrint` handlers of bands, once per printed band and also when the band is
+  hidden (they can set class fields, which texts show as `[field]`; not on data
+  bands with columns printed across then down), `BeforePrint` handlers of
   matrix cells (the cell's `Text`, and `Fill` and `Visible` of shapes in it), and
   functions used as a sort key in a group. Common `ManualBuild` table loops are
   recognised. Statements are assignments (also `+=`, `-=`, `*=`, `/=`, `++`,

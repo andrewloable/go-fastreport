@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/band"
@@ -20,10 +19,22 @@ func (e *ReportEngine) RunDataBandRows(db *band.DataBand, rows int) {
 // RunDataBandRowsKeep is the inner iteration loop that mirrors
 // C# RunDataBand(dataBand, rowCount, keepFirstRow, keepLastRow).
 func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirstRow, keepLastRow bool) {
+	// Subreports on the band and its header and footer are related to its row.
+	saveMasterDataBand := e.masterDataBand
+	e.masterDataBand = db
+	defer func() { e.masterDataBand = saveMasterDataBand }()
+
 	if rows == 0 {
 		// Nothing to print: show child if PrintIfDatabandEmpty.
 		if child := db.Child(); child != nil && child.PrintIfDatabandEmpty {
 			e.ShowFullBand(&child.BandBase)
+		}
+		return
+	}
+
+	if isHierarchical(db) {
+		if err := e.showHierarchy(db, rows); err != nil {
+			e.fail(err)
 		}
 		return
 	}
@@ -122,6 +133,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 
 		// Show the data band itself (C# ShowDataBand).
 		e.showDataBandBody(db, rows, cs)
+		outlines := e.openedOutlines
 
 		// end keep header
 		if isFirstRow && keepFirstRow && !oneRow {
@@ -158,7 +170,7 @@ func (e *ReportEngine) RunDataBandRowsKeep(db *band.DataBand, rows int, keepFirs
 		restore()
 
 		// up the outline
-		e.OutlineUp()
+		e.popOutlines(outlines)
 
 		// end keep detail
 		if db.KeepDetail() {
@@ -325,11 +337,6 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		return nil
 	}
 
-	// If IdColumn and ParentIdColumn are both set, use hierarchical rendering.
-	if db.IDColumn() != "" && db.ParentIDColumn() != "" {
-		return e.runDataBandHierarchical(db, ds)
-	}
-
 	// C# RunDataBand (outer): compute rowCount.
 	rowCount := ds.RowCount()
 	if db.IsDatasourceEmpty() && db.PrintIfDSEmpty() {
@@ -341,6 +348,14 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 	maxRows := db.MaxRows()
 	if maxRows > 0 && rowCount > maxRows {
 		rowCount = maxRows
+	}
+
+	if isHierarchical(db) {
+		err := e.showHierarchy(db, rowCount)
+		if p, ok := ds.(interface{ Prior() }); ok {
+			p.Prior()
+		}
+		return err
 	}
 
 	keepFirstRow := e.NeedKeepFirstRow(db)
@@ -425,6 +440,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 
 		// Show the data band (C# ShowDataBand).
 		e.showDataBandBody(db, rowCount, cs)
+		outlines := e.openedOutlines
 
 		// end keep header
 		if isFirstRow && keepFirstRow && !oneRow {
@@ -450,7 +466,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		restore()
 
 		// Up the outline.
-		e.OutlineUp()
+		e.popOutlines(outlines)
 
 		// End keep detail.
 		if db.KeepDetail() {
@@ -508,13 +524,7 @@ func (e *ReportEngine) RunDataBandFull(db *band.DataBand) error {
 		db.SetIsFirstRow(true)
 		db.SetIsLastRow(true)
 		e.ShowFullBand(&db.BandBase)
-	}
-
-	// FillUnusedSpace: repeat the child band to fill remaining page space.
-	if child := db.Child(); child != nil && child.FillUnusedSpace {
-		for e.freeSpace > 0 && child.Height() > 0 && e.freeSpace >= child.Height() {
-			e.ShowFullBand(&child.BandBase)
-		}
+		e.popOutlines(e.openedOutlines)
 	}
 
 	// C# RunDataBand (outer): do not leave the datasource in EOF state.
@@ -533,6 +543,7 @@ func (e *ReportEngine) showEmptyDataBand(db *band.DataBand) {
 		db.SetIsFirstRow(true)
 		db.SetIsLastRow(true)
 		e.ShowFullBand(&db.BandBase)
+		e.popOutlines(e.openedOutlines)
 		e.completeToNRows(db, 1)
 		return
 	}
@@ -640,6 +651,7 @@ func (e *ReportEngine) showDataBandBody(db *band.DataBand, rowCount int, cs *dat
 			// DownThenAcross: handle all rows at once (C# RenderBandDownThenAcross).
 			// The outer loop must break after this call returns.
 			e.renderDownThenAcross(db, rowCount)
+			e.openedOutlines = 0 // closed per row
 		} else {
 			// AcrossThenDown: one call per row; showBandInColumn tracks column index.
 			e.showBandInColumn(db, cs)
@@ -665,156 +677,6 @@ func (e *ReportEngine) showDataBandBody(db *band.DataBand, rowCount int, cs *dat
 	} else {
 		e.ShowFullBand(&db.BandBase)
 	}
-}
-
-// runDataBandHierarchical renders a DataBand with IdColumn/ParentIdColumn set.
-func (e *ReportEngine) runDataBandHierarchical(db *band.DataBand, ds band.DataSource) error {
-	idCol := db.IDColumn()
-	parentCol := db.ParentIDColumn()
-
-	// IdColumn/ParentIdColumn in FRX are qualified as "DataSource.Column"
-	// (e.g. "Employees.EmployeeID"). Strip the datasource prefix so that
-	// GetValue receives only the bare column name stored in the row map.
-	// C# ref: DataHelper.GetColumn splits on '.' and resolves the column
-	// from the datasource's Columns collection. (DataHelper.cs:38-47)
-	if idx := strings.Index(idCol, "."); idx >= 0 {
-		idCol = idCol[idx+1:]
-	}
-	if idx := strings.Index(parentCol, "."); idx >= 0 {
-		parentCol = parentCol[idx+1:]
-	}
-
-	type rowSnapshot struct {
-		idx      int
-		id       string
-		parentID string
-	}
-	var rows []rowSnapshot
-
-	fullDS, hasFull := ds.(data.DataSource)
-	if !hasFull {
-		return nil
-	}
-
-	for i := 0; !ds.EOF() && !e.stopped(); i++ {
-		idVal, _ := fullDS.GetValue(idCol)
-		parentVal, _ := fullDS.GetValue(parentCol)
-		row := rowSnapshot{idx: i}
-		if idVal != nil {
-			row.id = fmt.Sprint(idVal)
-		}
-		// A row that is its own parent is a root (C# MakeHierarchy,
-		// ReportEngine.DataBands.cs: "avoid wrong behavior if wrong data specified").
-		if parentVal != nil && fmt.Sprint(parentVal) != row.id {
-			row.parentID = fmt.Sprint(parentVal)
-		}
-		rows = append(rows, row)
-		if err := ds.Next(); err != nil {
-			break
-		}
-	}
-
-	// Build parent->children map.
-	children := make(map[string][]int) // parentID -> slice of row indices in rows[]
-	for i := range rows {
-		children[rows[i].parentID] = append(children[rows[i].parentID], i)
-	}
-
-	// Determine root rows.
-	idSet := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		idSet[row.id] = true
-	}
-	var roots []int
-	for i, row := range rows {
-		if row.parentID == "" || !idSet[row.parentID] {
-			roots = append(roots, i)
-		}
-	}
-
-	if err := ds.First(); err != nil {
-		return err
-	}
-
-	headerShown := false
-	prevLevel := e.hierarchyLevel
-	prevRowNo := e.hierarchyRowNo
-
-	visited := make([]bool, len(rows)) // repeated ids can form a cycle
-	var renderRows func(indices []int, level int, prefix string) error
-	renderRows = func(indices []int, level int, prefix string) error {
-		// Set hierarchy indent for this level: each level indents by db.Indent() pixels.
-		// Mirrors C# ShowHierarchy: hierarchyIndent = dataBand.Indent * (level - 1)
-		// where C# starts at level=1; Go starts at level=0, so formula is level*Indent.
-		// C# ref: ReportEngine.DataBands.cs lines 536-539.
-		saveIndent := e.hierarchyIndent
-		e.hierarchyIndent = db.Indent() * float32(level)
-		defer func() { e.hierarchyIndent = saveIndent }()
-
-		for nth, idx := range indices {
-			if visited[idx] {
-				continue
-			}
-			visited[idx] = true
-			row := rows[idx]
-
-			if err := ds.First(); err != nil {
-				return err
-			}
-			for k := 0; k < row.idx; k++ {
-				if err := ds.Next(); err != nil {
-					break
-				}
-			}
-
-			e.hierarchyLevel = level
-			rowLabel := fmt.Sprintf("%d", nth+1)
-			if prefix != "" {
-				rowLabel = prefix + "." + rowLabel
-			}
-			e.hierarchyRowNo = rowLabel
-
-			// C# ShowHierarchy: RowNo counts the rows of one level.
-			e.nextRow(db, nth+1)
-
-			if e.report != nil {
-				e.report.SetCalcContext(fullDS)
-			}
-
-			if !headerShown {
-				if hdr := db.Header(); hdr != nil {
-					e.ShowFullBand(&hdr.HeaderFooterBandBase.BandBase)
-				}
-				headerShown = true
-			}
-
-			e.ShowFullBand(&db.BandBase)
-
-			if kidIndices, ok := children[row.id]; ok && row.id != "" {
-				if err := renderRows(kidIndices, level+1, rowLabel); err != nil {
-					return err
-				}
-			}
-			if e.stopped() {
-				return nil
-			}
-		}
-		return nil
-	}
-
-	if err := renderRows(roots, 0, ""); err != nil {
-		return err
-	}
-
-	e.hierarchyLevel = prevLevel
-	e.hierarchyRowNo = prevRowNo
-
-	if headerShown {
-		if ftr := db.Footer(); ftr != nil {
-			e.ShowFullBand(&ftr.HeaderFooterBandBase.BandBase)
-		}
-	}
-	return nil
 }
 
 // runDataBandNoDS handles a DataBand with no DataSource. It mirrors the C#
@@ -850,6 +712,8 @@ func (e *ReportEngine) runDataBandNoDS(db *band.DataBand) error {
 	db.SetIsFirstRow(true)
 	db.SetIsLastRow(true)
 	e.ShowFullBand(&db.BandBase)
+	outlines := e.openedOutlines
+	defer func() { e.popOutlines(outlines) }()
 
 	// Run nested sub-bands (e.g. the detail DataBand).
 	subBands := dataBandSubBands(db)

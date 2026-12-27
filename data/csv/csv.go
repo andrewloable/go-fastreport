@@ -3,11 +3,11 @@
 package csv
 
 import (
+	"bytes"
 	"encoding/csv"
+	"errors"
 	"fmt"
-	"io"
 	"os"
-	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
 )
@@ -83,22 +83,20 @@ func (c *CSVDataSource) LazyQuotes() bool { return c.lazyQuotes }
 
 // Init loads and parses the CSV, populating the in-memory row store.
 func (c *CSVDataSource) Init() error {
-	r, closer, err := c.openReader()
+	raw, err := c.readSource()
 	if err != nil {
 		return fmt.Errorf("CSVDataSource %q: %w", c.Name(), err)
 	}
-	if closer != nil {
-		defer closer()
+	// Files saved by Excel as "CSV UTF-8" start with a byte order mark.
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+
+	// Leading spaces are data, as in C# (CsvUtils.CreateDataTable splits the line
+	// and trims only quotes). A space before a quoted field (1, "x") is an error
+	// for encoding/csv, though not in C#: only then read the file without them.
+	allRecords, err := c.parse(raw, false)
+	if errors.Is(err, csv.ErrBareQuote) {
+		allRecords, err = c.parse(raw, true)
 	}
-
-	cr := csv.NewReader(r)
-	cr.Comma = c.separator
-	cr.Comment = c.comment
-	cr.LazyQuotes = c.lazyQuotes
-	cr.TrimLeadingSpace = true
-	cr.FieldsPerRecord = -1 // allow variable field counts per row
-
-	allRecords, err := cr.ReadAll()
 	if err != nil {
 		return fmt.Errorf("CSVDataSource %q: parse error: %w", c.Name(), err)
 	}
@@ -158,16 +156,22 @@ func (c *CSVDataSource) Init() error {
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-func (c *CSVDataSource) openReader() (io.Reader, func(), error) {
+func (c *CSVDataSource) parse(raw []byte, trimLeadingSpace bool) ([][]string, error) {
+	cr := csv.NewReader(bytes.NewReader(raw))
+	cr.Comma = c.separator
+	cr.Comment = c.comment
+	cr.LazyQuotes = c.lazyQuotes
+	cr.TrimLeadingSpace = trimLeadingSpace
+	cr.FieldsPerRecord = -1 // allow variable field counts per row
+	return cr.ReadAll()
+}
+
+func (c *CSVDataSource) readSource() ([]byte, error) {
 	if c.sourceStringSet {
-		return strings.NewReader(c.sourceString), nil, nil
+		return []byte(c.sourceString), nil
 	}
 	if c.sourcePath != "" {
-		f, err := os.Open(c.sourcePath)
-		if err != nil {
-			return nil, nil, err
-		}
-		return f, func() { f.Close() }, nil
+		return os.ReadFile(c.sourcePath)
 	}
-	return nil, nil, fmt.Errorf("no source configured (set FilePath or CSV)")
+	return nil, fmt.Errorf("no source configured (set FilePath or CSV)")
 }

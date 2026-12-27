@@ -755,12 +755,27 @@ err := exp.Export(r.PreparedPages(), w)   // w is any io.Writer
 | Package | Constructor | Notable options |
 |---------|-------------|-----------------|
 | `export/html` | `html.NewExporter()` | `Title`, `EmbedCSS`, `InlineStyles`, `Layers`, `Scale`, `Mode` (single file / multi-page / navigator), `OutputDir`, `BaseName` |
-| `export/pdf` | `pdf.NewExporter()` | `Title`, `Author`, `Subject`, `Keywords`, `UseCMYK`, `ImageDpi`, `JpegQuality` |
+| `export/pdf` | `pdf.NewExporter()` | `Title`, `Author`, `Subject`, `Keywords`, `UseCMYK`, `ImageDpi`, `JpegQuality`, `AddFont` |
 | `export/image` | `image.NewExporter()` | `Format` (PNG/JPEG/GIF/BMP/TIFF), `ResolutionX/Y`, `Scale`, `SeparateFiles`, `MultiFrameTiff`, `BackgroundColor` |
 | `export/xlsx` | `xlsx.NewExporter()` | `SheetName` |
 | `export/csv` | `csv.NewExporter()` | `Separator`, `Quote`, `HeaderRow` |
 | `export/rtf` | `rtf.NewExporter()` | WYSIWYG text frames in twips |
 | `export/svg` | `svg.NewExporter()` | `Title`, `EmbedFonts` |
+
+PDF text uses the embedded Go fonts unless you supply TrueType fonts. Do so for
+exact Arial/Times metrics and for scripts the Go fonts lack (CJK, Thai, …):
+
+```go
+ttf, err := os.ReadFile("fonts/NotoSansThai-Regular.ttf")
+if err != nil { return err }
+exp := pdf.NewExporter()
+// family as used in the report, bold, italic
+if err := exp.AddFont("Tahoma", false, false, ttf); err != nil { return err }
+```
+
+A missing style falls back to the family's regular font. OpenType/CFF fonts and
+collections (`.ttc`) are rejected, and there is no Arabic/Indic shaping. The
+whole font is embedded: make sure its licence allows that.
 
 All exporters embed `export.ExportBase`, which adds:
 

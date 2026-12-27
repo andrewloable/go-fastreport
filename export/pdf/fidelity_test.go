@@ -15,6 +15,8 @@ import (
 	"github.com/andrewloable/go-fastreport/export/pdf"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
+	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/font/gofont/gomonobold"
 )
 
 // firstContent returns the content stream of the first page of a PDF.
@@ -370,5 +372,50 @@ func TestPDFExporter_Watermark_TextFontAndOpacity(t *testing.T) {
 	// Vertical runs bottom to top around the page centre (446.25 × 631.5 pt).
 	if want := "-0.000000 1.000000 -1.000000 -0.000000 223.1250 315.7500 cm"; !strings.Contains(out, want) {
 		t.Errorf("want %q", want)
+	}
+}
+
+func TestPDFExporter_AddFont(t *testing.T) {
+	exp := pdf.NewExporter()
+	if err := exp.AddFont("My", false, false, gomono.TTF); err != nil {
+		t.Fatal(err)
+	}
+	if err := exp.AddFont("My", true, false, gomonobold.TTF); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		family string
+		style  style.FontStyle
+		want   string
+	}{
+		{"My", 0, "GoMono"},
+		{"mY", style.FontStyleBold, "GoMono#2DBold"}, // case-insensitive, exact style; #2D is "-"
+		{"My", style.FontStyleItalic, "GoMono"},      // same family, regular
+		{"Other", 0, "GoRegular"},                    // built-in fallback
+		{"sans", style.FontStyleBold, "GoBold"},      // not confused with a user family
+		{"Courier New", 0, "GoMono"},                 // built-in fallback
+		{"My Other", style.FontStyleBold, "GoBold"},  // no partial match
+	} {
+		out := pdfOKWith(t, pageWithObjects([]preview.PreparedObject{{
+			Kind: preview.ObjectTypeText, Text: "text", Width: 100, Height: 20,
+			Font: style.Font{Name: tc.family, Size: 10, Style: tc.style}, TextColor: color.RGBA{A: 255},
+		}}), exp)
+		// The descendant CIDFont holds the plain name.
+		if !strings.Contains(out, "/BaseFont /"+tc.want+" ") {
+			t.Errorf("%s style %v: BaseFont %s not found", tc.family, tc.style, tc.want)
+		}
+	}
+}
+
+func TestPDFExporter_AddFont_Invalid(t *testing.T) {
+	exp := pdf.NewExporter()
+	otf := append([]byte("OTTO"), gomono.TTF[4:]...) // CFF outlines cannot go in FontFile2
+	for name, data := range map[string][]byte{"nil": nil, "garbage": []byte("not a font"), "otf": otf} {
+		if err := exp.AddFont("My", false, false, data); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if err := exp.AddFont("", false, false, gomono.TTF); err == nil {
+		t.Error("empty family: want an error")
 	}
 }

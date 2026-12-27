@@ -37,6 +37,8 @@ type Exporter struct {
 	fontMgr *pdfFontManager        // document-level TrueType font embedding
 	docInfo *Info                  // /Info dictionary (metadata)
 
+	userFonts map[fontKey][]byte // fonts registered with AddFont
+
 	// UseCMYK controls color space selection.
 	// When true, colors are emitted using DeviceCMYK (k/K operators).
 	// When false (default), DeviceRGB (rg/RG operators) is used.
@@ -129,6 +131,7 @@ func (e *Exporter) Start() error {
 
 	// Create document-level TrueType font manager.
 	e.fontMgr = NewPDFFontManager(e.writer)
+	e.fontMgr.userFonts = e.userFonts
 
 	return nil
 }

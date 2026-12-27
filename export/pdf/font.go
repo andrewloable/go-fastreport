@@ -1,10 +1,13 @@
 package pdf
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/andrewloable/go-fastreport/export/pdf/core"
 	"golang.org/x/image/font/gofont/gobold"
@@ -22,9 +25,10 @@ import (
 
 // fontKey identifies a (family, bold, italic) combination.
 type fontKey struct {
-	family string // "sans" or "mono"
+	family string // lower-case family of a user font; "sans" or "mono" for the built-in fonts
 	bold   bool
 	italic bool
+	user   bool // added with Exporter.AddFont
 }
 
 // glyphRune maps a glyph index to its Unicode code point for ToUnicode CMap.
@@ -56,6 +60,40 @@ type pdfFontManager struct {
 	order     []fontKey
 	// alias → key for fast lookup
 	aliasMap  map[string]fontKey
+	// user fonts by key, TTF data (see Exporter.AddFont)
+	userFonts map[fontKey][]byte
+}
+
+// AddFont registers a TrueType font to embed for text in the given family and
+// style. Text whose family matches (ignoring case) uses the font with its exact
+// style, else the family's regular font; all other text uses the built-in Go
+// fonts. Call it before Export; ttf must not be modified afterwards.
+//
+// Only fonts with TrueType outlines are accepted, not OpenType/CFF fonts or
+// collections. Characters are placed one by one: there is no shaping or
+// right-to-left reordering for scripts such as Arabic.
+//
+// The complete font file is embedded in the PDF. The caller is responsible for
+// holding a licence that permits this.
+func (e *Exporter) AddFont(family string, bold, italic bool, ttf []byte) error {
+	if family == "" {
+		return errors.New("pdf: AddFont: empty font family")
+	}
+	if bytes.HasPrefix(ttf, []byte("OTTO")) {
+		return fmt.Errorf("pdf: AddFont %q: OpenType/CFF fonts are not supported", family)
+	}
+	if _, err := sfnt.Parse(ttf); err != nil {
+		return fmt.Errorf("pdf: AddFont %q: %w", family, err)
+	}
+	if e.userFonts == nil {
+		e.userFonts = make(map[fontKey][]byte)
+	}
+	e.userFonts[userFontKey(family, bold, italic)] = ttf
+	return nil
+}
+
+func userFontKey(family string, bold, italic bool) fontKey {
+	return fontKey{family: strings.ToLower(family), bold: bold, italic: italic, user: true}
 }
 
 // NewPDFFontManager creates a font manager bound to the given PDF writer.
@@ -111,17 +149,31 @@ func ttfDataFor(family string, bold, italic bool) ([]byte, string) {
 // alias string (e.g. "EF0"). If the same variant is registered twice the
 // existing alias is returned.
 func (fm *pdfFontManager) RegisterFont(name string, bold, italic bool) string {
-	family := familyKeywordPDF(name)
-	key := fontKey{family: family, bold: bold, italic: italic}
+	key := userFontKey(name, bold, italic)
+	if fm.userFonts[key] == nil {
+		key = userFontKey(name, false, false)
+	}
+	if fm.userFonts[key] == nil {
+		key = fontKey{family: familyKeywordPDF(name), bold: bold, italic: italic}
+	}
 	if ef, ok := fm.fonts[key]; ok {
 		return ef.alias
 	}
 
-	ttfData, baseName := ttfDataFor(family, bold, italic)
+	ttfData, baseName := fm.userFonts[key], ""
+	if !key.user {
+		ttfData, baseName = ttfDataFor(key.family, bold, italic)
+	}
 	parsed, err := sfnt.Parse(ttfData)
 	if err != nil {
 		// Fallback: return standard font alias if TTF parsing fails.
 		return pdfFontAlias(name, bold, italic)
+	}
+
+	if key.user {
+		if baseName, err = parsed.Name(nil, sfnt.NameIDPostScript); err != nil || baseName == "" {
+			baseName = strings.ReplaceAll(name, " ", "")
+		}
 	}
 
 	alias := fmt.Sprintf("EF%d", fm.aliasIdx)
@@ -232,8 +284,6 @@ func (fm *pdfFontManager) Finalize() {
 func (fm *pdfFontManager) finalizeFont(ef *embeddedFont) {
 	// ── FontFile2 ────────────────────────────────────────────────────────────
 	ffStream := core.NewStream()
-	ffStream.Compressed = false
-	ffStream.Dict.Add("Type", core.NewName("EmbeddedFile"))
 	ffStream.Dict.Add("Length1", core.NewInt(len(ef.ttfData)))
 	ffStream.Data = ef.ttfData
 	ffObj := fm.writer.NewObject(ffStream)
@@ -327,7 +377,11 @@ func (fm *pdfFontManager) buildToUnicode(ef *embeddedFont) *core.IndirectObject 
 		batch := mappings[i:end]
 		fmt.Fprintf(&sb, "%d beginbfchar\n", len(batch))
 		for _, m := range batch {
-			fmt.Fprintf(&sb, "<%04X> <%04X>\n", uint16(m.gi), uint16(m.r))
+			fmt.Fprintf(&sb, "<%04X> <", uint16(m.gi))
+			for _, u := range utf16.Encode([]rune{m.r}) {
+				fmt.Fprintf(&sb, "%04X", u)
+			}
+			sb.WriteString(">\n")
 		}
 		sb.WriteString("endbfchar\n")
 	}

@@ -3,11 +3,16 @@
 package json
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,8 +125,8 @@ func (j *JSONDataSource) Init() error {
 		return fmt.Errorf("JSONDataSource %q: %w", j.Name(), err)
 	}
 
-	var root any
-	if err := json.Unmarshal(raw, &root); err != nil {
+	root, err := decode(raw)
+	if err != nil {
 		return fmt.Errorf("JSONDataSource %q: parse error: %w", j.Name(), err)
 	}
 
@@ -144,15 +149,15 @@ func (j *JSONDataSource) Init() error {
 		return fmt.Errorf("JSONDataSource %q: unsupported root type %T", j.Name(), root)
 	}
 
-	// Build column set from the union of all keys found in the first row.
+	// Build column set from the union of the keys of all items.
 	// When SimpleStructure is true, nested objects are flattened using
 	// dot-notation (e.g. "address.city"), matching C# SimpleStructure mode
 	// (JsonTableDataSource.cs InitSchema → simpleArray branch).
 	colSet := make(map[string]bool)
 	var colOrder []string
-	if len(items) > 0 {
-		if firstObj, ok := items[0].(map[string]any); ok {
-			collectColumns(firstObj, "", colSet, &colOrder, j.SimpleStructure)
+	for _, item := range items {
+		if obj, ok := item.(map[string]any); ok {
+			collectColumns(obj, "", colSet, &colOrder, j.SimpleStructure)
 		}
 	}
 	alias := j.Alias()
@@ -195,6 +200,46 @@ func (j *JSONDataSource) InitSchema() error {
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
+
+// decode parses one JSON document. Whole numbers become int64 when they fit, so
+// that large ids stay exact; all other numbers become float64.
+func decode(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("unexpected data after the JSON value")
+	}
+	return convertNumbers(root)
+}
+
+// convertNumbers replaces every json.Number in v, including nested ones.
+func convertNumbers(v any) (any, error) {
+	var err error
+	switch t := v.(type) {
+	case json.Number:
+		if i, err := strconv.ParseInt(t.String(), 10, 64); err == nil {
+			return i, nil
+		}
+		return t.Float64()
+	case []any:
+		for i := range t {
+			if t[i], err = convertNumbers(t[i]); err != nil {
+				return nil, err
+			}
+		}
+	case map[string]any:
+		for k := range t {
+			if t[k], err = convertNumbers(t[k]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return v, nil
+}
 
 // isJSONText returns true if s looks like inline JSON (starts with '{' or '[').
 // C# ref: JsonDataSourceConnection.InitConnection — if (!(jsonText[0] == '{' || jsonText[0] == '['))
@@ -241,22 +286,23 @@ func (j *JSONDataSource) readSource() ([]byte, error) {
 // collectColumns recursively collects column keys from a JSON object.
 // When flatten is true, nested objects are traversed and their keys are exposed
 // with dot-notation prefix (e.g. "address.city"). When false, only top-level
-// keys are collected. Mirrors the C# SimpleStructure schema inference in
+// keys are collected. The keys of an object are added in sorted order, because
+// map iteration is random. Mirrors the C# SimpleStructure schema inference in
 // JsonTableDataSource.InitSchema (JsonTableDataSource.cs lines 254-294).
 func collectColumns(obj map[string]any, prefix string, seen map[string]bool, order *[]string, flatten bool) {
-	for k, v := range obj {
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
 		fullKey := k
 		if prefix != "" {
 			fullKey = prefix + "." + k
 		}
-		if seen[fullKey] {
-			continue
-		}
 		if flatten {
-			if nested, ok := v.(map[string]any); ok {
+			if nested, ok := obj[k].(map[string]any); ok {
 				collectColumns(nested, fullKey, seen, order, flatten)
 				continue
 			}
+		}
+		if seen[fullKey] {
+			continue
 		}
 		seen[fullKey] = true
 		*order = append(*order, fullKey)

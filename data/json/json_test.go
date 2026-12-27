@@ -145,7 +145,7 @@ func TestInit_RootPath(t *testing.T) {
 	}
 	_ = ds.First()
 	v, _ := ds.GetValue("x")
-	if v.(float64) != 1 {
+	if v != int64(1) {
 		t.Errorf("x = %v, want 1", v)
 	}
 }
@@ -236,7 +236,7 @@ func TestInit_ScalarArray(t *testing.T) {
 	}
 	_ = ds.First()
 	v, _ := ds.GetValue("_value")
-	if v.(float64) != 1 {
+	if v != int64(1) {
 		t.Errorf("_value = %v, want 1", v)
 	}
 }

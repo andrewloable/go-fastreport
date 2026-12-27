@@ -93,3 +93,21 @@ func TestSortRows_ConcurrentCollation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// JSON columns mix int64 and float64: 9 and 9.5 must not be compared as 9 and 9.
+func TestFilterCompare_MixedNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		a, b any
+		want int
+	}{
+		{int64(9), 9.5, -1}, {9.5, int64(9), 1}, {10, 9.5, 1}, {int32(3), 3.0, 0},
+		{int64(1)<<53 + 1, int64(1) << 53, 1},
+	} {
+		if got, ok := compare(tc.a, tc.b); !ok || got != tc.want {
+			t.Errorf("compare(%v, %v) = %d, %v, want %d", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	if _, ok := compare(1, "1"); ok {
+		t.Error("a number and text must not be comparable")
+	}
+}

@@ -243,38 +243,16 @@ func compare(a, b any) (int, bool) {
 		return 0, false
 	}
 
-	// Use fmt.Sprintf as a last resort for ordering of strings.
+	ga, ka := sortKey(a)
+	gb, kb := sortKey(b)
+	if ga == sortNumber || gb == sortNumber {
+		if ga != gb {
+			return 0, false
+		}
+		return compareNumbers(ka, kb), true
+	}
+
 	switch av := a.(type) {
-	case int:
-		bv, err := toInt64(b)
-		if err != nil {
-			return 0, false
-		}
-		return cmpInt64(int64(av), bv), true
-	case int64:
-		bv, err := toInt64(b)
-		if err != nil {
-			return 0, false
-		}
-		return cmpInt64(av, bv), true
-	case int32:
-		bv, err := toInt64(b)
-		if err != nil {
-			return 0, false
-		}
-		return cmpInt64(int64(av), bv), true
-	case float64:
-		bv, err := toFloat64(b)
-		if err != nil {
-			return 0, false
-		}
-		return cmpFloat64(av, bv), true
-	case float32:
-		bv, err := toFloat64(b)
-		if err != nil {
-			return 0, false
-		}
-		return cmpFloat64(float64(av), bv), true
 	case string:
 		bv, ok := b.(string)
 		if !ok {
@@ -307,40 +285,6 @@ func compare(a, b any) (int, bool) {
 		return ai - bi, true
 	}
 	return 0, false
-}
-
-func cmpInt64(a, b int64) int {
-	if a < b {
-		return -1
-	} else if a > b {
-		return 1
-	}
-	return 0
-}
-
-func cmpFloat64(a, b float64) int {
-	if a < b {
-		return -1
-	} else if a > b {
-		return 1
-	}
-	return 0
-}
-
-func toInt64(v any) (int64, error) {
-	switch x := v.(type) {
-	case int:
-		return int64(x), nil
-	case int32:
-		return int64(x), nil
-	case int64:
-		return x, nil
-	case float32:
-		return int64(x), nil
-	case float64:
-		return int64(x), nil
-	}
-	return 0, fmt.Errorf("cannot convert %T to int64", v)
 }
 
 func toFloat64(v any) (float64, error) {

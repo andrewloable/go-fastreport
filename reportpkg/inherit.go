@@ -1,5 +1,13 @@
 package reportpkg
 
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/andrewloable/go-fastreport/serial"
+)
+
 // ReportLoader loads a Report from a path.
 // It is supplied by the caller so the engine is not tied to disk I/O.
 type ReportLoader interface {
@@ -20,8 +28,9 @@ func (f ReportLoaderFunc) Load(path string) (*Report, error) { return f(path) }
 //   - Dictionary entries and styles of the base are added unless the child
 //     defines one with the same name.
 //   - The base script is used when the child has none.
+//   - Pages keep the order of the base; pages that only the child has follow.
 //   - Pages from the base that are NOT present in the child (matched by Name)
-//     are prepended to the child's page list.
+//     are added.
 //   - Pages present in both base and child are merged: bands from the base page
 //     that are NOT present in the child page (matched by Name) are added.
 func (r *Report) ApplyBase(base *Report) {
@@ -83,24 +92,112 @@ func (r *Report) ApplyBase(base *Report) {
 		childPageByName[p.Name()] = p
 	}
 
-	// For each base page: merge into matching child page, or prepend if absent.
-	var toInsert []*ReportPage
+	// For each base page: merge into the matching child page, or add a clone.
+	merged := make([]*ReportPage, 0, len(base.pages)+len(r.pages))
 	for _, bp := range base.pages {
 		if cp, ok := childPageByName[bp.Name()]; ok {
 			// Merge: add base bands that the child page doesn't have.
 			cp.mergeFromBase(bp)
+			if !slices.Contains(merged, cp) {
+				merged = append(merged, cp)
+			}
 		} else {
 			// Child has no page with this name → clone base page.
 			clone := bp.Clone()
 			clone.SetInherited(true)
-			toInsert = append(toInsert, clone)
+			merged = append(merged, clone)
 		}
 	}
-
-	// Prepend base-only pages in original order.
-	if len(toInsert) > 0 {
-		r.pages = append(toInsert, r.pages...)
+	for _, p := range r.pages {
+		if !slices.Contains(merged, p) {
+			merged = append(merged, p)
+		}
 	}
+	r.pages = merged
+}
+
+// mergeInheritedPage returns a copy of the FRX source of a base page with the
+// changes of the <inherited> element child applied. Working on the source keeps
+// every base attribute that the child does not mention, also for nested objects
+// such as table cells. The result matches C# FRReader.Read (FRReader.cs), which
+// finds the existing object by name and sets only the attributes present.
+func mergeInheritedPage(base, child *serial.Element, rdr *serial.Reader) *serial.Element {
+	page := base.Clone()
+	byName := make(map[string]*serial.Element)
+	var index func(e *serial.Element)
+	index = func(e *serial.Element) {
+		if name := e.Attrs["Name"]; name != "" && byName[name] == nil {
+			byName[name] = e
+		}
+		for _, c := range e.Children {
+			index(c)
+		}
+	}
+	index(page)
+
+	var apply func(dst, src *serial.Element)
+	apply = func(dst, src *serial.Element) {
+		for k, v := range src.Attrs {
+			dst.Attrs[k] = v
+		}
+		replaced := make(map[string]bool)
+		for _, c := range src.Children {
+			name := c.Attrs["Name"]
+			existing := byName[name]
+			switch {
+			case name != "" && existing != nil:
+				apply(existing, c)
+			case c.Name == "inherited":
+				rdr.ElementReader(c).AddWarning("not found in the base report, skipped")
+			case name == "":
+				// A collection such as <Highlight> or <Sort> replaces the base's.
+				if !replaced[c.Name] {
+					replaced[c.Name] = true
+					dst.Children = slices.DeleteFunc(dst.Children, func(e *serial.Element) bool {
+						return e.Name == c.Name && e.Attrs["Name"] == ""
+					})
+				}
+				dst.Children = append(dst.Children, c)
+			default:
+				insertByZOrder(dst, c)
+			}
+		}
+	}
+	apply(page, child)
+	return page
+}
+
+// insertByZOrder adds a new object to an inherited parent at the position that
+// its ZOrder attribute gives among the siblings of the same kind (bands or
+// objects). C# ref: Base.DeserializeSubItems and Base.ZOrder (Base.cs).
+func insertByZOrder(parent, el *serial.Element) {
+	kind := zOrderKind(el)
+	order, err := strconv.Atoi(el.Attrs["ZOrder"])
+	if err == nil && order >= 0 && kind != 0 {
+		for i, sibling := range parent.Children {
+			if zOrderKind(sibling) != kind {
+				continue
+			}
+			if order == 0 {
+				parent.Children = slices.Insert(parent.Children, i, el)
+				return
+			}
+			order--
+		}
+	}
+	parent.Children = append(parent.Children, el)
+}
+
+// zOrderKind returns 1 for a band kept in an ordered list, 2 for an object and
+// 0 for elements without a z-order: single bands and collections.
+func zOrderKind(e *serial.Element) int {
+	switch {
+	case e.Name == "DataBand" || e.Name == "GroupHeaderBand":
+		return 1
+	case e.Attrs["Name"] == "" || strings.HasSuffix(e.Name, "Band"):
+		return 0
+	}
+	return 2
 }
 
 // LoadBase loads the base report via loader and applies it to r.

@@ -207,7 +207,7 @@ func (r *Report) deserializeReportBody(rdr *serial.Reader, baseDir string) error
 		}
 		switch childType {
 		case "ReportPage":
-			pg, err := deserializePage(rdr)
+			pg, err := r.loadPage(rdr, rdr.ReadElement())
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize page: %w", err)
@@ -295,14 +295,25 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 		switch childType {
 		case "inherited":
 			// An <inherited Name="PageName"> child represents an overlay of a base page.
-			pg, err := deserializeInheritedPage(rdr)
+			// Apply it to the source of the base page. A base built in code has no
+			// source: then only the new bands are read and ApplyBase adds the rest.
+			var pg *ReportPage
+			var err error
+			if basePage := base.pageXML[rdr.ReadStr("Name", "")]; basePage != nil {
+				pg, err = r.loadPage(rdr, mergeInheritedPage(basePage, rdr.ReadElement(), rdr))
+				if pg != nil {
+					pg.SetInherited(true)
+				}
+			} else {
+				pg, err = deserializeInheritedPage(rdr)
+			}
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize inherited page: %w", err)
 			}
 			r.AddPage(pg)
 		case "ReportPage":
-			pg, err := deserializePage(rdr)
+			pg, err := r.loadPage(rdr, rdr.ReadElement())
 			if err != nil {
 				_ = rdr.FinishChild()
 				return fmt.Errorf("report.LoadFrom: deserialize page: %w", err)
@@ -327,6 +338,15 @@ func (r *Report) loadInherited(rdr *serial.Reader, baseDir string) error {
 
 	// Merge base report into this (child) report.
 	r.ApplyBase(base)
+	// C# loads the base first and then sets the attributes that the child has.
+	r.ConvertNulls = rdr.ReadBool("ConvertNulls", base.ConvertNulls)
+	r.DoublePass = rdr.ReadBool("DoublePass", base.DoublePass)
+	// Keep the source of the base pages for a report that inherits from this one.
+	for name, el := range base.pageXML {
+		if r.pageXML[name] == nil {
+			r.keepPageXML(name, el)
+		}
+	}
 	return nil
 }
 
@@ -367,6 +387,23 @@ func deserializeInheritedPage(rdr *serial.Reader) (*ReportPage, error) {
 		pg.AddBandByTypeName(childType, obj)
 	}
 	return pg, nil
+}
+
+// loadPage deserializes the page el, read from rdr, and keeps its source.
+func (r *Report) loadPage(rdr *serial.Reader, el *serial.Element) (*ReportPage, error) {
+	pg, err := deserializePage(rdr.ElementReader(el))
+	if err != nil {
+		return nil, err
+	}
+	r.keepPageXML(pg.Name(), el)
+	return pg, nil
+}
+
+func (r *Report) keepPageXML(name string, el *serial.Element) {
+	if r.pageXML == nil {
+		r.pageXML = make(map[string]*serial.Element)
+	}
+	r.pageXML[name] = el
 }
 
 // deserializePage deserializes a ReportPage from the current reader position.

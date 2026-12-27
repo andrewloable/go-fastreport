@@ -53,8 +53,9 @@ type Reader struct {
 	// err is the first XML error met while reading inside an element.
 	err error
 
-	// warnings lists the elements that the caller could not load.
-	warnings []string
+	// warnings lists the elements that the caller could not load. It is shared
+	// with the readers created by ElementReader.
+	warnings *[]string
 }
 
 type readerState struct {
@@ -70,8 +71,9 @@ type readerState struct {
 // NewReader creates a Reader that reads FRX XML from r.
 func NewReader(r io.Reader) *Reader {
 	return &Reader{
-		dec:   xml.NewDecoder(r),
-		attrs: make(map[string]string),
+		dec:      xml.NewDecoder(r),
+		attrs:    make(map[string]string),
+		warnings: new([]string),
 	}
 }
 
@@ -99,11 +101,11 @@ func (r *Reader) AddWarning(reason string) {
 	if name := r.ReadStr("Name", ""); name != "" {
 		what += fmt.Sprintf(" %q", name)
 	}
-	r.warnings = append(r.warnings, what+": "+reason)
+	*r.warnings = append(*r.warnings, what+": "+reason)
 }
 
 // Warnings returns the entries added with AddWarning.
-func (r *Reader) Warnings() []string { return r.warnings }
+func (r *Reader) Warnings() []string { return *r.warnings }
 
 // setErr records err unless an earlier error is already recorded. The document
 // ending inside an open element is an unexpected EOF.

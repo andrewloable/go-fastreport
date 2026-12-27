@@ -9,6 +9,7 @@ import (
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/script"
+	"github.com/andrewloable/go-fastreport/serial"
 	"github.com/andrewloable/go-fastreport/style"
 )
 
@@ -349,6 +350,9 @@ type Report struct {
 	// resolved file path and the current report, and returns the loaded base
 	// report or an error. When nil, the default file-system loader is used.
 	//
+	// A page that the inherited report changes is rebuilt from the FRX source of
+	// the base page, so changes made to that page in code are not seen.
+	//
 	// This is the Go equivalent of the C# Report.LoadBaseReport event
 	// (CustomLoadEventArgs.FileName / Report).
 	// C# ref: FastReport.Base/Report.cs line ~1065.
@@ -370,6 +374,11 @@ type Report struct {
 	// baseChain holds the absolute paths of the base reports being loaded, down
 	// to and including this one. It is used to detect inheritance cycles.
 	baseChain []string
+
+	// pageXML holds the FRX source of the loaded pages by page name. A report
+	// that inherits from this one applies its changes to it. Entries are never
+	// modified, because reports may share them.
+	pageXML map[string]*serial.Element
 
 	// loadWarnings is the result of LoadWarnings.
 	loadWarnings []string
@@ -821,6 +830,7 @@ func (r *Report) Clear() {
 	}
 	r.loadedSources = nil
 	r.loadWarnings = nil
+	r.pageXML = nil
 	r.styles = style.NewStyleSheet()
 	r.ScriptText = ""
 	r.ScriptLanguage = ""

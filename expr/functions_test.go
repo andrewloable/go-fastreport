@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andrewloable/go-fastreport/format"
 )
 
 func TestBuiltinFunctions_Keys(t *testing.T) {
@@ -42,21 +44,21 @@ func TestIIF_NilValues(t *testing.T) {
 // --- Format ---
 
 func TestFormat_WithPercent(t *testing.T) {
-	result := formatValue(3.14159, "%.2f")
+	result := format.NetFormat(3.14159, "%.2f")
 	if result != "3.14" {
 		t.Errorf("expected 3.14, got %q", result)
 	}
 }
 
 func TestFormat_WithoutPercent(t *testing.T) {
-	result := formatValue(42, "d")
+	result := format.NetFormat(42, "d")
 	if !strings.Contains(result, "42") {
 		t.Errorf("expected result to contain 42, got %q", result)
 	}
 }
 
 func TestFormat_EmptyFormat(t *testing.T) {
-	result := formatValue("hello", "")
+	result := format.NetFormat("hello", "")
 	if result != "hello" {
 		t.Errorf("expected hello, got %q", result)
 	}
@@ -487,5 +489,23 @@ func TestEval_Len(t *testing.T) {
 	}
 	if result.(int) != 5 {
 		t.Errorf("expected 5, got %v", result)
+	}
+}
+
+func TestFormat_NetPattern(t *testing.T) {
+	got, err := NewEvaluator(nil).Eval(`Format(1.5, "0.00")`)
+	if err != nil || got != "1.50" {
+		t.Errorf("Format(1.5, 0.00) = %v, %v; want 1.50", got, err)
+	}
+}
+
+var (
+	upper = BuiltinFunctions()["Upper"].(func(string) string)
+	lower = BuiltinFunctions()["Lower"].(func(string) string)
+)
+
+func TestUpperLower_Unicode(t *testing.T) {
+	if got := upper("é") + lower("Ж"); got != "Éж" {
+		t.Errorf("got %q, want Éж", got)
 	}
 }

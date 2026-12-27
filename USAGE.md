@@ -90,16 +90,11 @@ Skipping it fails at render time with
 `gh.AddChild(db)` then `pg.AddBand(gh)`. Calling `pg.AddBand(db)` as well
 renders the rows twice — once inside the group, once outside.
 
-**4. Use `SetFormat`, not `SetFormats`.** The engine reads
-`TextObjectBase.Format()` (a single `format.Format`). `SetFormats` takes a
-`*format.Collection` and exists only for `.frx` round-tripping — the engine
-never consults it, so a format set that way is silently ignored.
-
-**5. Aggregates must be `AddAggregateTotal`, not `AddTotal`.**
+**4. Aggregates must be `AddAggregateTotal`, not `AddTotal`.**
 `data.Total` is a name/value pair; `data.AggregateTotal` is what the engine
 accumulates. `AddTotal` alone renders an empty string.
 
-**6. Object coordinates are pixels; paper size is millimetres.** See
+**5. Object coordinates are pixels; paper size is millimetres.** See
 [Units and coordinates](#units-and-coordinates). Mixing them silently produces
 a report where everything is crammed into the top-left corner.
 
@@ -692,6 +687,10 @@ t.SetFormat(&format.CurrencyFormat{
 })
 ```
 
+To give each expression in a text its own format, pass a `*format.Collection`
+to `SetFormats`: the first format applies to the first expression, and so on.
+Expressions without a format of their own use the first one.
+
 Available formats:
 
 | Type | Key fields |
@@ -699,10 +698,10 @@ Available formats:
 | `format.NumberFormat` | `DecimalDigits`, `DecimalSeparator`, `GroupSeparator`, `NegativePattern` |
 | `format.CurrencyFormat` | as above plus `CurrencySymbol`, `PositivePattern` |
 | `format.PercentFormat` | `DecimalDigits`, `PercentSymbol`, `PositivePattern`, `NegativePattern` — input is a fraction (0.25 → 25%) |
-| `format.DateFormat` | `Format` — a Go layout (`"2006-01-02"`) **or** a C# specifier (`"d"`) |
-| `format.TimeFormat` | `Format` — a Go layout (`"15:04:05"`) |
+| `format.DateFormat` | `Format` — a Go layout (`"2006-01-02"`) **or** a .NET pattern (`"d"`, `"dd/MM/yyyy"`) |
+| `format.TimeFormat` | `Format` — a Go layout (`"15:04:05"`) **or** a .NET pattern (`"t"`, `"HH:mm"`) |
 | `format.BooleanFormat` | `TrueText`, `FalseText` |
-| `format.CustomFormat` | `Format` — a **Go `fmt` verb** such as `"%.2f"`, not a .NET pattern |
+| `format.CustomFormat` | `Format` — a .NET pattern (`"#,##0.00"`, `"0.0%"`, `"N2"`, `"dd/MM/yyyy"`), or a Go `fmt` verb when it starts with `%` (`"%.2f"`) |
 | `format.GeneralFormat` | default `fmt`-style rendering |
 
 The `Format(...)` expression function does the same job inline:
@@ -861,7 +860,6 @@ The test suite runs clean under `go test -race ./...`.
 | Rows appear twice | data band added to both the page and a group | add only the group header to the page |
 | Only the first group renders | custom source missing `SetCurrentRowNo`/`Prior` | implement both |
 | `[TotalPages]` renders `0` | single-pass run | set `r.DoublePass = true` |
-| Format ignored | used `SetFormats` | use `SetFormat` |
 | Total renders empty | registered with `AddTotal` | use `AddAggregateTotal` |
 | Objects crammed top-left | millimetre values used as pixels | multiply by `units.Millimeters` |
 | Barcode renders blank | band shorter than the auto-sized barcode | raise band height or `SetAutoSize(false)` |

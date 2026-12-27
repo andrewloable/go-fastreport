@@ -3,11 +3,11 @@ package reportpkg
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/expr"
+	"github.com/andrewloable/go-fastreport/format"
 )
 
 // calcContext holds the current-row data source injected via SetCalcContext.
@@ -82,7 +82,10 @@ func (r *Report) Calc(expression string) (any, error) {
 	}
 
 	env := r.buildCalcEnv()
-	ev := expr.NewEvaluator(env)
+	if r.programs == nil {
+		r.programs = make(expr.ProgramCache)
+	}
+	ev := expr.NewEvaluatorWithCache(env, r.programs)
 
 	// Replace [Token] patterns with safe identifier forms.
 	goExpr := translateExpression(unwrapped)
@@ -157,9 +160,7 @@ func (r *Report) CalcText(template string) (string, error) {
 			sb.WriteString("]")
 			continue
 		}
-		if val != nil {
-			sb.WriteString(fmt.Sprintf("%v", val))
-		}
+		sb.WriteString(format.ToText(val))
 	}
 	return sb.String(), nil
 }
@@ -370,17 +371,7 @@ type columnarDataSource interface {
 // that arithmetic expressions like [UnitPrice] * [Quantity] evaluate correctly
 // when the underlying datasource stores all values as strings (e.g. XML).
 func coerceCalcValue(v any) any {
-	s, ok := v.(string)
-	if !ok {
-		return v
-	}
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return i
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return f
-	}
-	return s
+	return data.CoerceNumeric(v)
 }
 
 // injectRelatedFields traverses all relations in the dictionary where currentDS

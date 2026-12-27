@@ -110,7 +110,7 @@ func buildReport() (*reportpkg.Report, error) {
 
 	amount := text("amt", "[Orders.Amount]", mm(70), 0, mm(30), mm(5))
 	amount.SetHorzAlign(object.HorzAlignRight)
-	amount.SetFormat(&format.CurrencyFormat{ // SetFormat, not SetFormats
+	amount.SetFormat(&format.CurrencyFormat{
 		DecimalDigits:    2,
 		DecimalSeparator: ".",
 		GroupSeparator:   ",",

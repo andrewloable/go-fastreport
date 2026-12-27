@@ -624,7 +624,6 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 				capturedPb := pb
 				capturedIdx := idx
 				capturedTxt := txt
-				capturedFmt := txt.Format()
 				pb.Objects[idx].Text = "" // placeholder: blank until deferred state fires
 				evalFn := func() {
 					// Mirrors C# ProcessInfo.Process() (ReportEngine.ProcessAt.cs lines 88-108):
@@ -632,7 +631,7 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 					// current data context, then update text, FillColor, TextColor, Font on
 					// the already-placed PreparedObject.
 					po := &capturedPb.Objects[capturedIdx]
-					po.Text = e.evalTextWithFormat(capturedTxt.Text(), capturedFmt)
+					po.Text = e.evalTextObject(capturedTxt)
 					// Restore design-time base fill/text-color/font.
 					if f, ok2 := capturedTxt.Fill().(*style.SolidFill); ok2 && f.Color.A > 0 {
 						po.FillColor = f.Color
@@ -978,7 +977,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 				absLeft := originX + sec.xOffset + colX[ci]
 				absTop := originY + sec.yOffset + rowY[ri]
 
-				cellText := e.evalTextWithFormat(cell.Text(), cell.Format())
+				cellText := e.evalTextObject(&cell.TextObject)
 				cellFill := colorFromFill(cell.Fill())
 				textColor := cell.TextColor()
 				if textColor.A == 0 {
@@ -1086,7 +1085,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 							WordWrap:  child.WordWrap(),
 							Clip:      child.Clip(),
 							Border:    child.Border(),
-							Text:      e.evalTextWithFormat(child.Text(), child.Format()),
+							Text:      e.evalTextObject(child),
 						}
 						if txtPO.TextColor.A == 0 {
 							txtPO.TextColor = color.RGBA{A: 255}
@@ -1943,7 +1942,7 @@ func (e *ReportEngine) autoManualBuildSimpleRowFirst(tbl *table.TableObject) *ta
 		if isAggregate(text) {
 			return text // preserve raw [Sum(CellN)] for second pass
 		}
-		return e.evalTextWithFormat(text, cell.Format())
+		return e.evalTextObject(&cell.TextObject)
 	}
 
 	objectEval := func(cell *table.TableCell) {
@@ -2080,7 +2079,7 @@ func (e *ReportEngine) autoManualBuildNestedMasterDetail(tbl *table.TableObject)
 		if isAggregate(text) {
 			return text
 		}
-		return e.evalTextWithFormat(text, cell.Format())
+		return e.evalTextObject(&cell.TextObject)
 	}
 
 	// Iterate master rows.
@@ -3575,7 +3574,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 			po.BackgroundCSS = renderTextureFillCSS(f, int(po.Width), int(po.Height))
 			po.FillColor = color.RGBA{} // transparent — texture image handles the background
 		}
-		po.Text = e.evalTextWithFormat(v.Text(), v.Format())
+		po.Text = e.evalTextObject(v)
 		// When the text color has alpha=0 (fully transparent), the text is
 		// invisible. Suppress the text content so the object renders as a
 		// background-only shape, matching C# HTML export behaviour.
@@ -4228,18 +4227,38 @@ func (e *ReportEngine) evalText(text string) string {
 	return e.evalTextWithFormat(text, nil)
 }
 
-// evalTextWithFormat evaluates a text template, applying the format to each
-// bracket expression's typed value. Mirrors C# TextObject.GetData() which calls
+// evalTextObject evaluates the text of a TextObject or table cell with its
+// format, or with one format per expression when it has several (<Formats>).
+func (e *ReportEngine) evalTextObject(v *object.TextObject) string {
+	if fc := v.Formats(); fc != nil && fc.Count() > 0 {
+		return e.evalTextWithFormats(v.Text(), fc.All())
+	}
+	return e.evalTextWithFormat(v.Text(), v.Format())
+}
+
+// evalTextWithFormat is evalTextWithFormats with one format for all
+// expressions; f may be nil.
+func (e *ReportEngine) evalTextWithFormat(text string, f format.Format) string {
+	if f == nil {
+		return e.evalTextWithFormats(text, nil)
+	}
+	return e.evalTextWithFormats(text, []format.Format{f})
+}
+
+// evalTextWithFormats evaluates a text template, applying to the typed value of
+// each bracket expression the format at the expression's index, or the first
+// format when there are fewer formats than expressions (C# TextObjectBase.cs
+// FormatValue). Mirrors C# TextObject.GetData() which calls
 // CalcAndFormatExpression(expression, expressionIndex) for each [bracket] in text.
 // Each expression is evaluated via Report.Calc() to get a typed value (e.g.
 // time.Time for dates), then Format.FormatValue() is applied to that value.
-func (e *ReportEngine) evalTextWithFormat(text string, f format.Format) string {
+func (e *ReportEngine) evalTextWithFormats(text string, formats []format.Format) string {
 	if e.report == nil || text == "" {
 		return text
 	}
 
 	// If no format, fall back to plain CalcText (string substitution only).
-	if f == nil {
+	if len(formats) == 0 {
 		result, err := e.report.CalcText(text)
 		if err != nil {
 			return text
@@ -4254,7 +4273,7 @@ func (e *ReportEngine) evalTextWithFormat(text string, f format.Format) string {
 	trimmed := strings.TrimSpace(text)
 	if isSingleBracketExpr(trimmed) {
 		if val, err := e.report.Calc(trimmed); err == nil {
-			return f.FormatValue(val)
+			return formats[0].FormatValue(val)
 		}
 	}
 
@@ -4267,11 +4286,13 @@ func (e *ReportEngine) evalTextWithFormat(text string, f format.Format) string {
 	}
 
 	var sb strings.Builder
+	exprIndex := -1
 	for _, tok := range tokens {
 		if !tok.IsExpr {
 			sb.WriteString(tok.Value)
 			continue
 		}
+		exprIndex++
 		// Evaluate expression to get a typed value (e.g. time.Time, float64).
 		val, err := e.report.Calc("[" + tok.Value + "]")
 		if err != nil {
@@ -4281,6 +4302,10 @@ func (e *ReportEngine) evalTextWithFormat(text string, f format.Format) string {
 			continue
 		}
 		// Apply the format to the typed value.
+		f := formats[0]
+		if exprIndex < len(formats) {
+			f = formats[exprIndex]
+		}
 		sb.WriteString(f.FormatValue(val))
 	}
 	return sb.String()

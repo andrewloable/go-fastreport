@@ -841,11 +841,33 @@ func (t *TextObject) ParagraphFormat() ParagraphFormat { return t.paragraphForma
 // SetParagraphFormat sets the paragraph format.
 func (t *TextObject) SetParagraphFormat(pf ParagraphFormat) { t.paragraphFormat = pf }
 
-// Formats returns the multi-format collection. Returns nil when no collection
-// has been set (single-format mode via TextObjectBase.Format() is used instead).
+// SetFormat sets the value formatter. When the object has several formats it
+// replaces the first one, like the C# TextObjectBase.Format setter.
+func (t *TextObject) SetFormat(f format.Format) {
+	t.TextObjectBase.SetFormat(f)
+	if t.formats == nil || t.formats.Count() == 0 {
+		return
+	}
+	if f == nil {
+		f = format.NewGeneralFormat()
+	}
+	// Build a new collection: copies of this object may share the old one.
+	fc := format.NewCollection()
+	fc.Add(f)
+	for _, rest := range t.formats.All()[1:] {
+		fc.Add(rest)
+	}
+	t.formats = fc
+}
+
+// Formats returns the multi-format collection: one format per expression in
+// the text. Returns nil when no collection has been set (single-format mode via
+// Format() is used instead).
 func (t *TextObject) Formats() *format.Collection { return t.formats }
 
-// SetFormats replaces the multi-format collection.
+// SetFormats replaces the multi-format collection, which takes precedence over
+// Format(). The format at index i applies to the i-th expression in the text;
+// further expressions use the first format.
 func (t *TextObject) SetFormats(fc *format.Collection) { t.formats = fc }
 
 // MergeMode returns the merge-mode flags.

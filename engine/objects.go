@@ -3561,6 +3561,7 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		po.HorzAlign = int(v.HorzAlign())
 		po.VertAlign = int(v.VertAlign())
 		po.WordWrap = v.WordWrap()
+		po.CanBreak = objCanBreak(v) && v.Angle() == 0
 		po.Border = v.Border()
 		switch f := v.Fill().(type) {
 		case *style.SolidFill:

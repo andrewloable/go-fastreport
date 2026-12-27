@@ -4,6 +4,7 @@ package engine_test
 // and column breaks. Each test runs a whole report and compares the printed text.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,8 +13,10 @@ import (
 	"github.com/andrewloable/go-fastreport/engine"
 	"github.com/andrewloable/go-fastreport/matrix"
 	"github.com/andrewloable/go-fastreport/object"
+	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/reportpkg"
+	"github.com/andrewloable/go-fastreport/utils"
 	"github.com/andrewloable/go-fastreport/table"
 )
 
@@ -528,4 +531,105 @@ func TestFlow_BandAfterBrokenBand(t *testing.T) {
 	ftr.Objects().Add(flowText("FText", "F"))
 	db.SetFooter(ftr)
 	wantFlow(t, flowReport(db, ds), "a b|c F")
+}
+
+// ── Text breaking (ivs.10) ────────────────────────────────────────────────────
+
+// flowFragments prints one breakable band holding text next to a second object
+// "end" below it, and returns the fragments of the text, checking that each has
+// room for all of its lines and that "end" follows the text.
+func flowFragments(t *testing.T, text string, setup func(*object.TextObject)) []preview.PreparedObject {
+	t.Helper()
+	ds := flowDS(t, "A", "V", []any{1})
+	db := flowDataBand("D", text, ds)
+	db.SetCanBreak(true)
+	db.SetCanGrow(true)
+	txt := db.Objects().Get(0).(*object.TextObject)
+	txt.SetWidth(200)
+	txt.SetCanGrow(true)
+	txt.SetWordWrap(true)
+	if setup != nil {
+		setup(txt)
+	}
+	end := flowText("End", "end")
+	end.SetTop(10)
+	db.Objects().Add(end)
+	e := engine.New(flowReport(db, ds))
+	if err := e.Run(engine.DefaultRunOptions()); err != nil {
+		t.Fatal(err)
+	}
+	var frags []preview.PreparedObject
+	ends := 0
+	pp := e.PreparedPages()
+	for i := 0; i < pp.Count(); i++ {
+		for _, b := range pp.GetPage(i).Bands {
+			for _, o := range b.Objects {
+				if o.Name == "End" {
+					ends++
+					if last := frags[len(frags)-1]; i != pp.Count()-1 || o.Top < last.Top+last.Height-0.1 || o.Top+o.Height > b.Height+0.1 {
+						t.Errorf("end printed at %v (band height %v), text ends at %v", o.Top, b.Height, last.Top+last.Height)
+					}
+					continue
+				}
+				if _, h := utils.MeasureText(strings.TrimRight(o.Text, "\n"), o.Font, o.Width); o.TextRenderType == 0 && h > o.Height+0.1 {
+					t.Errorf("fragment is %v high, its text needs %v", o.Height, h)
+				}
+				frags = append(frags, o)
+			}
+		}
+	}
+	if ends != 1 {
+		t.Errorf("end printed %d times, want 1", ends)
+	}
+	return frags
+}
+
+func flowJoin(frags []preview.PreparedObject) string {
+	var sb strings.Builder
+	for _, f := range frags {
+		sb.WriteString(f.Text)
+	}
+	return sb.String()
+}
+
+func numberedLines(n int, format string) string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf(format, i+1)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestFlow_TextBreaksBetweenLines(t *testing.T) {
+	for name, text := range map[string]string{
+		"lines":   numberedLines(100, "line %d"),
+		"wrapped": strings.Repeat("some words that  wrap in the box ", 200),
+		"mixed":   numberedLines(150, "paragraph %d is long enough to wrap\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			frags := flowFragments(t, text, nil)
+			if len(frags) < 2 {
+				t.Fatalf("got %d fragments, want at least 2", len(frags))
+			}
+			if got := flowJoin(frags); got != text {
+				t.Errorf("fragments do not add up to the text:\n%q", got)
+			}
+		})
+	}
+}
+
+func TestFlow_HtmlTextBreaksBetweenLines(t *testing.T) {
+	text := "<b>" + numberedLines(100, "line %d") + "</b>"
+	frags := flowFragments(t, text, func(txt *object.TextObject) {
+		txt.SetTextRenderType(object.TextRenderTypeHtmlTags)
+	})
+	if len(frags) != 2 {
+		t.Fatalf("got %d fragments, want 2", len(frags))
+	}
+	if !strings.HasSuffix(frags[0].Text, "\n</b>") || !strings.HasPrefix(frags[1].Text, "<b>line ") {
+		t.Errorf("open tags not closed and reopened: %q | %q", frags[0].Text, frags[1].Text)
+	}
+	if got := strings.ReplaceAll(flowJoin(frags), "</b><b>", ""); got != text {
+		t.Errorf("fragments do not add up to the text:\n%q", got)
+	}
 }

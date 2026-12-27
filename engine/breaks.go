@@ -1,9 +1,13 @@
 package engine
 
 import (
+	"strings"
+
 	"github.com/andrewloable/go-fastreport/band"
+	"github.com/andrewloable/go-fastreport/object"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/report"
+	"github.com/andrewloable/go-fastreport/utils"
 )
 
 // ── Soft page breaks ──────────────────────────────────────────────────────────
@@ -90,13 +94,14 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 		// Objects with IgnoreForRowSnap=true (e.g. full-table-height container
 		// divs like sectionBorder/sectionBg) are excluded so they don't pull
 		// the break line to their top and create empty first-page slices.
+		// Text that has room for at least one line above the break line is split.
 		// Lowering the line can make it cross another object, so repeat until it
 		// is stable (C# BandBase.Break). An object that starts at the slice top
 		// cannot be moved further down.
 		for stable := false; !stable; {
 			stable = true
 			for _, po := range pb.Objects {
-				if !po.IgnoreForRowSnap && po.Top > offset && po.Top < breakLine && po.Top+po.Height > breakLine {
+				if !po.IgnoreForRowSnap && po.Top > offset && po.Top < breakLine && po.Top+po.Height > breakLine && !textCanBreakAt(&po, breakLine) {
 					breakLine = po.Top
 					stable = false
 				}
@@ -130,7 +135,8 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 			}
 		}
 
-		for _, po := range pb.Objects {
+		var grown []growth
+		for i, po := range pb.Objects {
 			objTop := po.Top
 			objBot := po.Top + po.Height
 			if objBot <= offset || objTop >= breakLine {
@@ -149,8 +155,21 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 					clone.Height = sliceH
 				}
 			}
+			if objBot > breakLine && po.CanBreak {
+				head, rest := splitPreparedText(&po, breakLine)
+				clone.Text = head
+				midParagraph := rest != "" && !endsParagraph(&po, head)
+				if midParagraph && po.HorzAlign == int(object.HorzAlignJustify) {
+					clone.ForceJustify = true
+				}
+				if by := setTextRest(&pb.Objects[i], rest, midParagraph, breakLine); by > 0 {
+					grown = append(grown, growth{objBot, by})
+				}
+			}
 			slice.Objects = append(slice.Objects, clone)
 		}
+
+		growBelow(pb, grown)
 
 		// A break can continue in another column.
 		if dx := e.curX - startX; dx != 0 {
@@ -174,7 +193,8 @@ func (e *ReportEngine) splitPreparedBandAcrossPages(pb *preview.PreparedBand, ma
 }
 
 // anythingFitsAbove reports whether pb can be broken at breakLine: at least one
-// object ends above the line and none crosses it. Mirrors the result of C#
+// object ends above the line, or is text that can be split there, and no other
+// object crosses it. Mirrors the result of C#
 // BandBase.Break.
 func anythingFitsAbove(pb *preview.PreparedBand, breakLine float32) bool {
 	fits := false
@@ -182,12 +202,138 @@ func anythingFitsAbove(pb *preview.PreparedBand, breakLine float32) bool {
 		if po.IgnoreForRowSnap || po.Top >= breakLine {
 			continue
 		}
-		if po.Top+po.Height > breakLine {
+		if po.Top+po.Height > breakLine && !textCanBreakAt(&po, breakLine) {
 			return false
 		}
 		fits = true
 	}
 	return fits
+}
+
+// preparedLineHeight returns the distance between two text lines of po.
+// C# ref: HtmlTextRenderer.cs Line.CalcMetrics (lines 1670-1684).
+func preparedLineHeight(po *preview.PreparedObject) float32 {
+	h := utils.FontLineHeight(po.Font)
+	if po.ParagraphLineSpacing > 0 {
+		switch po.ParagraphLineSpacingType {
+		case 1: // AtLeast
+			return max(h, po.ParagraphLineSpacing)
+		case 2: // Exactly
+			return po.ParagraphLineSpacing
+		case 3: // Multiple
+			return h * po.ParagraphLineSpacing
+		}
+	}
+	if po.LineHeight > 0 {
+		return po.LineHeight
+	}
+	return h
+}
+
+// preparedTextIsHtml reports whether the text of po contains HTML tags.
+func preparedTextIsHtml(po *preview.PreparedObject) bool {
+	return po.TextRenderType == int(object.TextRenderTypeHtmlTags) ||
+		po.TextRenderType == int(object.TextRenderTypeHtmlParagraph)
+}
+
+// preparedTextWidth returns the width po's text is wrapped at (0 = no wrap).
+func preparedTextWidth(po *preview.PreparedObject) float32 {
+	if !po.WordWrap {
+		return 0
+	}
+	return max(1, po.Width-po.PaddingLeft-po.PaddingRight)
+}
+
+// linesAbove returns the number of whole lines of po that fit above breakLine.
+func linesAbove(po *preview.PreparedObject, breakLine float32) int {
+	h := breakLine - po.Top - po.PaddingTop - po.PaddingBottom
+	return int((h + 0.01) / preparedLineHeight(po))
+}
+
+// textCanBreakAt mirrors the result of C# TextObject.Break: true when po is
+// breakable text with room for at least one line above breakLine.
+func textCanBreakAt(po *preview.PreparedObject, breakLine float32) bool {
+	return po.CanBreak && (po.Text == "" || linesAbove(po, breakLine) > 0)
+}
+
+// splitPreparedText returns the lines of po above breakLine and the rest. It
+// takes at least one line, so that a caller that cannot move po makes progress.
+// C# ref: TextObject.BreakText.
+func splitPreparedText(po *preview.PreparedObject, breakLine float32) (head, rest string) {
+	split := utils.SplitText
+	if preparedTextIsHtml(po) {
+		split = utils.SplitHtmlText
+	}
+	return split(po.Text, po.Font, preparedTextWidth(po), max(1, linesAbove(po, breakLine)))
+}
+
+// endsParagraph reports whether head, the first part of po's text, ends with a
+// line break.
+func endsParagraph(po *preview.PreparedObject, head string) bool {
+	if preparedTextIsHtml(po) {
+		lines := utils.NewHtmlTextRenderer(head, po.Font, po.TextColor).Lines()
+		return len(lines[len(lines)-1].Runs) == 0
+	}
+	return strings.HasSuffix(head, "\n") || strings.HasSuffix(head, "\r")
+}
+
+// growth is the amount by which an object that ended at bottom has grown.
+type growth struct{ bottom, by float32 }
+
+// growBelow moves the objects of pb below grown ones down and grows pb.
+func growBelow(pb *preview.PreparedBand, grown []growth) {
+	if len(grown) == 0 {
+		return
+	}
+	for i := range pb.Objects {
+		po := &pb.Objects[i]
+		if po.IgnoreForRowSnap {
+			continue
+		}
+		// ponytail: moves everything below, prepared objects do not know their ShiftMode.
+		shift := float32(0)
+		for _, g := range grown {
+			if po.Top >= g.bottom-0.1 { // float32 rounding adds up in tall bands
+				shift = max(shift, g.by)
+			}
+		}
+		po.Top += shift
+		pb.Height = max(pb.Height, po.Top+po.Height)
+	}
+}
+
+// setTextRest reduces po to the rest of its text, which starts at breakLine. As
+// whole lines stay above the line, the rest can need more room than is left: po
+// then grows by the returned amount.
+// C# ref: BandBase.Break (breakComp.CanGrow = true) and ReportEngine.BreakBand
+// (breakTo.CalcHeight()).
+func setTextRest(po *preview.PreparedObject, rest string, midParagraph bool, breakLine float32) float32 {
+	oldBottom := po.Top + po.Height
+	if midParagraph {
+		// The rest continues a paragraph (C# ParagraphFormat.SkipFirstLineIndent).
+		po.ParagraphOffset = 0
+		po.ParagraphFirstLineIndent = 0
+	}
+	po.Text = rest
+	po.Top = breakLine
+	po.Height = oldBottom - breakLine
+	if rest == "" {
+		return 0
+	}
+	var textH float32
+	measured := strings.TrimRight(rest, "\r\n")
+	if preparedTextIsHtml(po) {
+		textH = utils.NewHtmlTextRenderer(measured, po.Font, po.TextColor).MeasureHeight(preparedTextWidth(po))
+	} else {
+		_, textH = utils.MeasureText(measured, po.Font, preparedTextWidth(po))
+	}
+	textH *= preparedLineHeight(po) / utils.FontLineHeight(po.Font)
+	grow := textH + po.PaddingTop + po.PaddingBottom + 1 - po.Height // +1 as in CalcSize
+	if grow <= 0 {
+		return 0
+	}
+	po.Height += grow
+	return grow
 }
 
 // objTopBottom returns the Top and Bottom (Top+Height) of any report object

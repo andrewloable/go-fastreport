@@ -619,6 +619,11 @@ type PreparedObject struct {
 	// container objects (sectionBorder, sectionBg) that span the entire table and
 	// would otherwise pull the break line to their Top, creating empty first slices.
 	IgnoreForRowSnap bool
+
+	// CanBreak, when true, lets the engine split the text of this object between
+	// two pages. Only set for text objects placed directly on a band; table cells
+	// always move as a whole row. C# ref: BreakableComponent.CanBreak.
+	CanBreak bool
 }
 
 // ── PreparedWatermark ─────────────────────────────────────────────────────────

@@ -363,6 +363,10 @@ type Report struct {
 	// calcDS is the current-row data source set by SetCalcContext.
 	calcDS data.DataSource
 
+	// loadedSources holds the data sources that the last load created from the
+	// FRX; the others were registered by the application and survive a reload.
+	loadedSources map[data.DataSource]bool
+
 	// preparedPages holds the output from the last Prepare() call.
 	preparedPages *preview.PreparedPages
 
@@ -795,11 +799,20 @@ func (r *Report) CompileScripts() {
 }
 
 // Clear resets all pages and report properties to defaults.
+// Callbacks and functions set by the application are kept.
 // Mirrors C# Report.Clear() (Report.cs line 1762–1766).
 func (r *Report) Clear() {
 	r.pages = nil
+	r.preparedPages = nil
+	r.CompiledScript = nil
 	r.Info.Clear()
-	r.dictionary = data.NewDictionary()
+	// Clear in place, as C# does, so that a Dictionary the caller holds stays valid.
+	if r.dictionary == nil {
+		r.dictionary = data.NewDictionary()
+	} else {
+		*r.dictionary = *data.NewDictionary()
+	}
+	r.loadedSources = nil
 	r.styles = style.NewStyleSheet()
 	r.ScriptText = ""
 	r.ScriptLanguage = ""

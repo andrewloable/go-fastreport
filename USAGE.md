@@ -171,6 +171,10 @@ Other loading entry points:
 | `reportpkg.FromFile(path)` | constructor returning `(*Report, error)` |
 | `reportpkg.FromReader(rd)` / `FromString(xml)` | same, from stream/string |
 
+Loading replaces the previous report: pages, styles, parameters, totals and
+script are cleared first, so set parameters after `Load`. Data sources and
+functions you registered yourself are kept.
+
 Introspection helpers useful when wiring a report you did not design:
 `r.DataSourceNames()`, `r.ParameterNames()`, `r.ObjectNames()`, `r.BandNames()`,
 `r.TextExpressions()`, `r.FindObject(name)`, `r.FindPage(name)`.

@@ -120,11 +120,41 @@ func (r *Report) LoadFrom(rd io.Reader) error {
 	return r.loadFromSerialReader(rdr, "")
 }
 
+// clearForLoad removes the previous report, as C# Report.Load does
+// (Report.cs:2059). Data sources registered by the application are kept, like
+// C# Dictionary.ReRegisterData (Dictionary.cs:461); they stay in front of the
+// loaded ones, so they win over an FRX data source with the same alias.
+func (r *Report) clearForLoad() {
+	var keep []data.DataSource
+	if r.dictionary != nil {
+		for _, ds := range r.dictionary.DataSources() {
+			if !r.loadedSources[ds] {
+				keep = append(keep, ds)
+			}
+		}
+	}
+	r.Clear()
+	for _, ds := range keep {
+		r.dictionary.AddDataSource(ds)
+	}
+}
+
 // loadFromSerialReader is the internal shared deserializer.
 // baseDir is the directory of the FRX file being loaded; it is used to resolve
 // the base-report path when the root element is <inherited>. Pass "" when
 // loading from an io.Reader without a known file path.
 func (r *Report) loadFromSerialReader(rdr *serial.Reader, baseDir string) error {
+	r.clearForLoad()
+	registered := len(r.dictionary.DataSources())
+	defer func() {
+		r.loadedSources = make(map[data.DataSource]bool)
+		for i, ds := range r.dictionary.DataSources() {
+			if i >= registered {
+				r.loadedSources[ds] = true
+			}
+		}
+	}()
+
 	// Read the root element — may be "Report" or "inherited".
 	typeName, ok := rdr.ReadObjectHeader()
 	if !ok {

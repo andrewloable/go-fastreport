@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"time"
 )
 
 // GeneralFormat is a no-op formatter that returns ToText(v).
@@ -24,7 +25,8 @@ func (f *GeneralFormat) FormatValue(v any) string {
 }
 
 // ToText returns the default text of v, like C# value.ToString(). Floats print
-// as plain decimals ("1234567"); only very large or small ones use an exponent.
+// as plain decimals ("1234567"), very large or small ones with an exponent;
+// dates as "3/5/2024 2:07:09 PM".
 func ToText(v any) string {
 	// Typed nil pointers (e.g. (*string)(nil)) produce "<nil>" via fmt.Sprint,
 	// but C# returns "" for null — so treat them the same way.
@@ -36,6 +38,10 @@ func ToText(v any) string {
 		return floatText(f, 64)
 	case float32:
 		return floatText(float64(f), 32)
+	case time.Time:
+		// DateTime.ToString() in the en-US culture; .NET 6+ writes a narrow
+		// no-break space before AM/PM.
+		return f.Format("1/2/2006 3:04:05\u202fPM")
 	}
 	return fmt.Sprint(v)
 }

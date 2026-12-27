@@ -3,12 +3,28 @@ package expr
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	exprlib "github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
+	"github.com/expr-lang/expr/vm/runtime"
 
+	"github.com/andrewloable/go-fastreport/format"
 	"github.com/andrewloable/go-fastreport/functions"
 )
+
+// addTimeFunc is called for "+" when one operand is a time.Time. Unlike the
+// expression language itself, C# lets a string and a DateTime be added
+// ("Printed on " + [Date]).
+var addTimeFunc = exprlib.Function("addTime", func(args ...any) (any, error) {
+	a, b := args[0], args[1]
+	_, aIsString := a.(string)
+	_, bIsString := b.(string)
+	if aIsString || bIsString {
+		return format.ToText(a) + format.ToText(b), nil
+	}
+	return runtime.Add(a, b), nil // time + duration; panics like the built-in "+"
+}, new(func(time.Time, any) any), new(func(any, time.Time) any))
 
 // Env is the evaluation environment (variable bindings).
 type Env map[string]any
@@ -86,7 +102,7 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	prog, ok := e.cache[expression]
 	if !ok {
 		var err error
-		prog, err = exprlib.Compile(expression, exprlib.Env(merged))
+		prog, err = exprlib.Compile(expression, exprlib.Env(merged), addTimeFunc, exprlib.Operator("+", "addTime"))
 		if err != nil {
 			return nil, fmt.Errorf("expr compile %q: %w", expression, err)
 		}

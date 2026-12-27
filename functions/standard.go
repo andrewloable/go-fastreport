@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/andrewloable/go-fastreport/format"
 )
 
 // ── Math / comparison ─────────────────────────────────────────────────────────
@@ -595,10 +597,7 @@ func ToFloat(v any) float64 {
 
 // ToString converts any value to its string representation.
 func ToString(v any) string {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprintf("%v", v)
+	return format.ToText(v)
 }
 
 // ToBoolean converts a value to bool. Numeric non-zero → true. String is parsed

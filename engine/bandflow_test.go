@@ -220,3 +220,35 @@ func TestFlow_FilterErrorInGroupedDetail(t *testing.T) {
 		t.Error("no error for an invalid filter in a grouped detail band")
 	}
 }
+
+// ── Group nested under a master band (ivs.3) ──────────────────────────────────
+
+// flowMasterDetail returns masters p1, p2, p3 and their children; p3 has none.
+func flowMasterDetail(t *testing.T) (master, child *data.BaseDataSource, rel *data.Relation) {
+	t.Helper()
+	master = flowDS(t, "P", "ID", []any{"p1"}, []any{"p2"}, []any{"p3"})
+	child = flowDS(t, "C", "PID,Name,K", []any{"p1", "c1", "x"}, []any{"p2", "c2", "x"}, []any{"p2", "c3", "y"})
+	rel = &data.Relation{Enabled: true, ParentDataSource: master, ChildDataSource: child,
+		ParentColumns: []string{"ID"}, ChildColumns: []string{"PID"}}
+	return
+}
+
+func TestFlow_GroupUnderMaster(t *testing.T) {
+	master, child, rel := flowMasterDetail(t)
+	db := flowDataBand("M", "[P.ID]", master)
+	db.SetPrintIfDetailEmpty(true)
+	db.Objects().Add(flowGroup("G", "[C.PID]", nil, flowDataBand("D", "[C.Name]", child)))
+	r := flowReport(db, master, child)
+	r.Dictionary().AddRelation(rel)
+	wantFlow(t, r, "p1 G:p1 c1 p2 G:p2 c2 c3 p3")
+}
+
+func TestFlow_NestedGroupsUnderMaster(t *testing.T) {
+	master, child, rel := flowMasterDetail(t)
+	db := flowDataBand("M", "[P.ID]", master)
+	db.SetPrintIfDetailEmpty(true)
+	db.Objects().Add(flowGroup("G", "[C.PID]", flowGroup("N", "[C.K]", nil, flowDataBand("D", "[C.Name]", child)), nil))
+	r := flowReport(db, master, child)
+	r.Dictionary().AddRelation(rel)
+	wantFlow(t, r, "p1 G:p1 N:x c1 p2 G:p2 N:x c2 N:y c3 p3")
+}

@@ -35,8 +35,14 @@ func (e *ReportEngine) applyRelationFilters(parent *band.DataBand, subBands []re
 	var restores []func()
 
 	for _, sb := range subBands {
-		childDB, ok := sb.(*band.DataBand)
-		if !ok {
+		var childDB *band.DataBand
+		switch v := sb.(type) {
+		case *band.DataBand:
+			childDB = v
+		case *band.GroupHeaderBand:
+			childDB = v.GroupDataBand()
+		}
+		if childDB == nil {
 			continue
 		}
 

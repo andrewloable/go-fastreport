@@ -510,6 +510,7 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 					}
 					return val
 				}
+				savedCalcCtx := e.report.CalcContext()
 				e.report.SetCalcContext(mx.DataSource)
 				mx.GetDataWithCalc(calc)
 				// Bridge runtime store to multi-level trees for BuildTemplateMultiLevel.
@@ -604,6 +605,8 @@ func (e *ReportEngine) populateBandObjects2(parentBand *band.BandBase, objs *rep
 				if mx.Top() > 0 {
 					pb.BackgroundHeight = mx.Top()
 				}
+				// The other objects of the band use the band's data row.
+				e.report.SetCalcContext(savedCalcCtx)
 			}
 			// Render CrossViewReportObject cells as a grid of PreparedObjects.
 			// Mirrors C# CrossViewObject.GetData + engine rendering in CrossViewObject.cs.
@@ -1275,6 +1278,7 @@ func (e *ReportEngine) autoManualBuild(tbl *table.TableObject) *table.TableBase 
 		return nil
 	}
 
+	defer e.report.SetCalcContext(e.report.CalcContext()) // restore the band's row
 	h := table.NewTableHelper(tbl)
 
 	// Parse a conditional PageBreak from the script (e.g. "Handle Page Breaks"):
@@ -2524,6 +2528,7 @@ func (e *ReportEngine) autoManualBuildRowFirst(tbl *table.TableObject) *table.Ta
 		}
 	}
 
+	defer e.report.SetCalcContext(e.report.CalcContext()) // restore the band's row
 	h := table.NewTableHelper(tbl)
 
 	advanceBoth := func() {
@@ -2723,6 +2728,7 @@ func (e *ReportEngine) autoManualBuildDataTable(tbl *table.TableObject) *table.T
 		return nil
 	}
 
+	defer e.report.SetCalcContext(e.report.CalcContext()) // restore the band's row
 	h := table.NewTableHelper(tbl)
 
 	// Determine header vs data row indices from FixedRows.

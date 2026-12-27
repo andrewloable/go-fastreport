@@ -10,9 +10,11 @@ import (
 	"github.com/andrewloable/go-fastreport/band"
 	"github.com/andrewloable/go-fastreport/data"
 	"github.com/andrewloable/go-fastreport/engine"
+	"github.com/andrewloable/go-fastreport/matrix"
 	"github.com/andrewloable/go-fastreport/object"
 	"github.com/andrewloable/go-fastreport/report"
 	"github.com/andrewloable/go-fastreport/reportpkg"
+	"github.com/andrewloable/go-fastreport/table"
 )
 
 // flowDS builds a data source from a header ("I,P") and rows of values.
@@ -409,6 +411,58 @@ func TestFlow_Hierarchy(t *testing.T) {
 			db.SetIDColumn("A.I")
 			db.SetParentIDColumn("A.P")
 			wantFlow(t, flowReport(db, ds), c.want)
+		})
+	}
+}
+
+// ── Calc context after a matrix or built table (ivs.11) ───────────────────────
+
+func TestFlow_TextAfterMatrixUsesBandRow(t *testing.T) {
+	newMatrix := func(b *data.BaseDataSource) report.Base {
+		mx := matrix.New()
+		mx.SetName("Mx")
+		mx.SetWidth(100)
+		mx.SetHeight(40)
+		mx.DataSource = b
+		mx.Data.AddRow(matrix.NewHeaderDescriptor("[B.Name]"))
+		mx.Data.AddColumn(matrix.NewHeaderDescriptor("[B.Name]"))
+		mx.Data.AddCell(matrix.NewCellDescriptor("[B.Name]", matrix.AggregateFunctionCount))
+		return mx
+	}
+	newTable := func(*data.BaseDataSource) report.Base {
+		tbl := table.NewTableObject()
+		tbl.SetName("Tbl")
+		tbl.SetWidth(100)
+		tbl.SetHeight(40)
+		tbl.ManualBuildEvent = "Tbl_ManualBuild"
+		tbl.SetFixedColumns(1)
+		row := table.NewTableRow()
+		for i := 0; i < 2; i++ {
+			tbl.AddColumn(table.NewTableColumn())
+			cell := table.NewTableCell()
+			cell.SetText("[B.Name]")
+			row.AddCell(cell)
+		}
+		tbl.AddRow(row)
+		return tbl
+	}
+	for name, build := range map[string]func(*data.BaseDataSource) report.Base{
+		"matrix":       newMatrix,
+		"column table": newTable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := flowDS(t, "A", "Name", []any{"a1"}, []any{"a2"})
+			b := flowDS(t, "B", "Name", []any{"b1"}, []any{"b2"})
+			db := flowDataBand("D", "before", a)
+			db.SetHeight(60)
+			db.Objects().Add(build(b))
+			db.Objects().Add(flowText("After", "after:[Name]"))
+			out := flowOutput(t, flowReport(db, a, b))
+			for _, want := range []string{"after:a1", "after:a2", "b2"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("%q not printed in %q", want, out)
+				}
+			}
 		})
 	}
 }

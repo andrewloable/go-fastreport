@@ -29,7 +29,9 @@ func TestSanitizeHTML_Text(t *testing.T) {
 		{`<ScRiPt>alert("<b>")</sCrIpT>`, `&lt;ScRiPt&gt;alert(&quot;&lt;b&gt;&quot;)&lt;/sCrIpT&gt;`},
 		{`<img src=x onerror=alert(1)>`, `&lt;img src=x onerror=alert(1)&gt;`},
 		{`<b onclick="evil()" style="color:red">x</b>`, `<b style="color:red">x</b>`},
-		{`<font color=red face='A"><script>' size=2>x</font>`, `<font color="red" face="A&quot;&gt;&lt;script&gt;" size="2">x</font>`},
+		{`<font color=red face='A"><script>' size=2>x</font>`, `<font color="red" size="2">x</font>`},
+		{`<font color="#FF0000" face="Arial, 'Times New Roman'" size="+1">x</font>`, `<font color="#FF0000" face="Arial, 'Times New Roman'" size="+1">x</font>`},
+		{`<font color="url(x)" face="a\b" size="9999">x</font>`, `<font>x</font>`},
 		{`<a href="https://x/?a=1&amp;b=2">x</a>`, `<a href="https://x/?a=1&amp;b=2">x</a>`},
 		{`<a href="java&Tab;script&colon;alert(1)">x</a>`, `<a>x</a>`},
 		{`<a href="&#106;avascript:alert(1)">x</a>`, `<a>x</a>`},
@@ -98,8 +100,54 @@ func TestFontName_CannotBreakOutOfCSS(t *testing.T) {
 		if err := exp.Export(pp, &buf); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(buf.String(), "font-family:Arial--/stylescriptx;") {
+		if !strings.Contains(buf.String(), "font-family:Arial--stylescriptx;") {
 			t.Errorf("inline=%v: font name not cleaned: %s", inline, buf.String())
+		}
+	}
+}
+
+func TestSanitizeHTML_Style(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"color:red", "color:red"},
+		{" COLOR : #F00 ; Background-Color: rgba(1, 2, 3, 0.5);", "color:#F00;background-color:rgba(1, 2, 3, 0.5)"},
+		{"color:rgb(1,2,3)", "color:rgb(1,2,3)"},
+		{"font-family:'Times New Roman', \"ＭＳ ゴシック\", serif", "font-family:'Times New Roman', &quot;ＭＳ ゴシック&quot;, serif"},
+		{"font-size:12.5pt;font-weight:700;font-style:italic", "font-size:12.5pt;font-weight:700;font-style:italic"},
+		{"font-size:120%;font-weight:bold", "font-size:120%;font-weight:bold"},
+		{"text-decoration:underline line-through;text-align:right", "text-decoration:underline line-through;text-align:right"},
+		// Everything that is not on the list goes.
+		{"position:fixed;z-index:9;top:0;transform:scale(9);display:none;color:red", "color:red"},
+		{"background:url(https://evil)", ""},
+		{"background-image:url(https://evil)", ""},
+		{"background-color:url(https://evil)", ""},
+		{"color:u\\72l(https://evil)", ""},
+		{"color:var(--x)", ""},
+		{"color:expression(alert(1))", ""},
+		{"width:expression(alert(1))", ""},
+		{"color:red/**/", ""},
+		{"/**/color:red", ""},
+		{"co\\6cor:red", ""},
+		{"color:re\x01d", ""},
+		{"color:a\nb", ""},
+		{"font-family:url(x)", ""},
+		{"font-family:'a;position:fixed", ""},
+		{"font-family:'a\";position:fixed", ""},
+		{"font-size:calc(1px)", ""},
+		{"color:&quot;", ""},
+		{"color:red&#59;position:fixed", "color:red"},
+		{"color", ""},
+		{"color:", ""},
+	} {
+		in := `<b style="` + strings.ReplaceAll(tc.in, `"`, "&quot;") + `">x</b>`
+		want := `<b>x</b></div>`
+		if tc.want != "" {
+			want = `<b style="` + tc.want + `">x</b></div>`
+		}
+		out := exportSanitized(t, buildPage([]preview.PreparedObject{
+			{Kind: preview.ObjectTypeHtml, Width: 100, Height: 20, Text: in},
+		}), true)
+		if !strings.Contains(out, want) {
+			t.Errorf("%q: want %q in\n%s", tc.in, want, out[strings.LastIndex(out, "<b"):])
 		}
 	}
 }

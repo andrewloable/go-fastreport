@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/andrewloable/go-fastreport/style"
 )
@@ -107,15 +108,17 @@ func SafeURL(value string) string {
 	return ""
 }
 
-// CSSFontName removes the characters from name that could end a CSS font-family
-// value or the attribute or <style> element around it. No real font name has
-// them. C# writes the name unchecked.
+// CSSFontName returns name with only the characters that are harmless in a CSS
+// font-family value, in a <style> element as well as in a style="..." attribute:
+// letters, marks and digits of any script, and " ,-_.". '&' has to go too, because
+// browsers decode entities such as &#59; inside attributes. C# writes the name
+// unchecked.
 func CSSFontName(name string) string {
 	return strings.Map(func(r rune) rune {
-		if strings.ContainsRune(";{}<>\"'\\", r) {
-			return -1
+		if unicode.In(r, unicode.L, unicode.M, unicode.N) || strings.ContainsRune(" ,-_.", r) {
+			return r
 		}
-		return r
+		return -1
 	}, name)
 }
 

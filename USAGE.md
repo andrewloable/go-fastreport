@@ -773,8 +773,8 @@ exp.SanitizeHTML = true
 
 Then only the tags `b i u s strike sub sup br p span font a` with the attributes
 `style color face size href` stay markup, everything else shows as text, and SVG
-is embedded as an `<img>`. `style` values are kept, so data can still change how
-its text looks. Link targets are checked with or without this option: URLs with
+is embedded as an `<img>`. In `style`, only colors, the font properties,
+`text-decoration` and `text-align` are kept. Link targets are checked with or without this option: URLs with
 a scheme other than http, https, mailto, tel, ftp or file are dropped.
 
 All exporters embed `export.ExportBase`, which adds:

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/jpeg" // register JPEG decoder
 	_ "image/png"  // register PNG decoder
 	"io"
@@ -34,7 +33,7 @@ type Exporter struct {
 	catalog *Catalog
 	curPage *Page
 	pp      *preview.PreparedPages // access to blob store for images
-	imgIdx  int                    // counter for unique XObject names
+	images  map[int]*pdfImage      // embedded images by blob index
 	fontMgr *pdfFontManager        // document-level TrueType font embedding
 	docInfo *Info                  // /Info dictionary (metadata)
 
@@ -117,6 +116,8 @@ func (e *Exporter) Export(pp *preview.PreparedPages, w io.Writer) error {
 // Matches C# PDFSimpleExport.Start() pipeline order (PDFSimpleExport.cs).
 func (e *Exporter) Start() error {
 	e.writer = NewWriter()
+	e.images = nil
+	e.sigFields = nil
 
 	// Build catalog → pages tree.
 	e.pages = NewPages(e.writer)
@@ -1016,58 +1017,17 @@ func (e *Exporter) renderWatermark(c *Contents, pg *preview.PreparedPage) {
 
 // renderWatermarkImage embeds a blob-stored image as a full-page (or sized) watermark.
 func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, wm *preview.PreparedWatermark) {
-	data := e.pp.BlobStore.Get(wm.ImageBlobIdx)
-	if len(data) == 0 {
+	img := e.embedImage(wm.ImageBlobIdx)
+	if img == nil {
 		return
 	}
 
 	widthPt := float64(export.PixelsToPoints(pg.Width))
 	heightPt := float64(export.PixelsToPoints(pg.Height))
 
-	// Decode image to obtain dimensions.
-	imgCfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return
-	}
-	imgW := float64(imgCfg.Width)
-	imgH := float64(imgCfg.Height)
-
-	// Build PDF image stream (same as renderPictureObject).
-	imgStream := core.NewStream()
-	imgStream.Dict.Add("Type", core.NewName("XObject"))
-	imgStream.Dict.Add("Subtype", core.NewName("Image"))
-
-	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
-		imgStream.Compressed = false
-		imgStream.Dict.Add("Filter", core.NewName("DCTDecode"))
-		imgStream.Data = data
-	} else {
-		img, _, decErr := image.Decode(bytes.NewReader(data))
-		if decErr != nil {
-			return
-		}
-		bounds := img.Bounds()
-		rgba := image.NewNRGBA(bounds)
-		draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-		rgb := make([]byte, 0, bounds.Dx()*bounds.Dy()*3)
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				px := rgba.NRGBAAt(x, y)
-				rgb = append(rgb, px.R, px.G, px.B)
-			}
-		}
-		imgStream.Compressed = true
-		imgStream.Data = rgb
-	}
-	imgStream.Dict.Add("Width", core.NewInt(int(imgW)))
-	imgStream.Dict.Add("Height", core.NewInt(int(imgH)))
-	imgStream.Dict.Add("ColorSpace", core.NewName("DeviceRGB"))
-	imgStream.Dict.Add("BitsPerComponent", core.NewInt(8))
-
-	xObjRef := e.writer.NewObject(imgStream)
-	imgName := fmt.Sprintf("WmIm%d", e.imgIdx)
-	e.imgIdx++
-	e.curPage.AddXObject(imgName, xObjRef)
+	imgW, imgH := float64(img.w), float64(img.h)
+	imgName := fmt.Sprintf("WmIm%d", wm.ImageBlobIdx)
+	e.curPage.AddXObject(imgName, img.obj)
 
 	// Transparency.
 	opacity := 1.0 - float64(wm.ImageTransparency)
@@ -1078,7 +1038,7 @@ func (e *Exporter) renderWatermarkImage(c *Contents, pg *preview.PreparedPage, w
 	gsDict.Add("Type", core.NewName("ExtGState"))
 	gsDict.Add("ca", core.NewFloat(opacity))
 	gsDict.Add("CA", core.NewFloat(opacity))
-	gsName := fmt.Sprintf("WmGs%d", e.imgIdx)
+	gsName := "WmGs"
 	e.curPage.AddExtGState(gsName, gsDict)
 
 	// Compute destination rectangle in PDF points (origin bottom-left).
@@ -1362,68 +1322,107 @@ func (e *Exporter) writeNamedDests() {
 	e.catalog.SetNamedDests(destsObj)
 }
 
-// renderPictureObject embeds an image from the blob store as a PDF XObject.
-// It supports JPEG (embedded directly with /DCTDecode) and any format
-// decodable by the Go standard library (converted to raw RGB + /FlateDecode).
-func (e *Exporter) renderPictureObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
-	data := e.pp.BlobStore.Get(obj.BlobIdx)
+// pdfImage is an image XObject with its pixel size.
+type pdfImage struct {
+	obj  *core.IndirectObject
+	w, h int
+}
+
+// embedImage returns the image XObject for a blob, writing it to the document
+// on first use. It returns nil when the blob is missing or not decodable.
+//
+// JPEG data is embedded as-is with /DCTDecode. Any other format the Go standard
+// library decodes becomes raw 8-bit RGB, with an /SMask if it has transparency.
+func (e *Exporter) embedImage(blobIdx int) *pdfImage {
+	if img, ok := e.images[blobIdx]; ok {
+		return img
+	}
+	data := e.pp.BlobStore.Get(blobIdx)
 	if len(data) == 0 {
-		return
+		return nil
 	}
 
-	// Build the PDF image stream.
-	imgStream := core.NewStream()
-	imgStream.Dict.Add("Type", core.NewName("XObject"))
-	imgStream.Dict.Add("Subtype", core.NewName("Image"))
+	newStream := func(w, h int, colorSpace string) *core.Stream {
+		s := core.NewStream() // FlateDecode via Stream.WriteTo
+		s.Dict.Add("Type", core.NewName("XObject"))
+		s.Dict.Add("Subtype", core.NewName("Image"))
+		s.Dict.Add("Width", core.NewInt(w))
+		s.Dict.Add("Height", core.NewInt(h))
+		s.Dict.Add("ColorSpace", core.NewName(colorSpace))
+		s.Dict.Add("BitsPerComponent", core.NewInt(8))
+		return s
+	}
 
-	var imgW, imgH int
-
+	var stream *core.Stream
+	var w, h int
 	// Detect JPEG by magic bytes (0xFF 0xD8).
 	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
-		// JPEG: embed raw bytes with DCTDecode filter (no re-compression).
-		imgStream.Compressed = false
-		imgStream.Dict.Add("Filter", core.NewName("DCTDecode"))
-		imgStream.Data = data
-
-		// Decode just to get dimensions.
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			return
+			return nil
 		}
-		imgW, imgH = cfg.Width, cfg.Height
+		w, h = cfg.Width, cfg.Height
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			stream = newStream(w, h, "DeviceGray")
+		case color.CMYKModel:
+			stream = newStream(w, h, "DeviceCMYK")
+			// Adobe writes CMYK JPEGs inverted.
+			decode := core.NewArray()
+			for i := 0; i < 4; i++ {
+				decode.Add(core.NewInt(1))
+				decode.Add(core.NewInt(0))
+			}
+			stream.Dict.Add("Decode", decode)
+		default:
+			stream = newStream(w, h, "DeviceRGB")
+		}
+		stream.Compressed = false
+		stream.Dict.Add("Filter", core.NewName("DCTDecode"))
+		stream.Data = data
 	} else {
-		// Generic: decode via Go's image package, emit raw 8-bit RGB + FlateDecode.
-		img, _, err := image.Decode(bytes.NewReader(data))
+		src, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
-			return
+			return nil
 		}
-		bounds := img.Bounds()
-		imgW, imgH = bounds.Dx(), bounds.Dy()
-
-		// Convert to NRGBA then extract RGB bytes.
-		rgba := image.NewNRGBA(bounds)
-		draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-		rgb := make([]byte, 0, imgW*imgH*3)
+		bounds := src.Bounds()
+		w, h = bounds.Dx(), bounds.Dy()
+		rgb := make([]byte, 0, w*h*3)
+		alpha := make([]byte, 0, w*h)
+		opaque := true
 		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				c4 := rgba.NRGBAAt(x, y)
-				rgb = append(rgb, c4.R, c4.G, c4.B)
+				px := color.NRGBAModel.Convert(src.At(x, y)).(color.NRGBA)
+				rgb = append(rgb, px.R, px.G, px.B)
+				alpha = append(alpha, px.A)
+				opaque = opaque && px.A == 255
 			}
 		}
-		imgStream.Compressed = true // FlateDecode via Stream.WriteTo
-		imgStream.Data = rgb
+		stream = newStream(w, h, "DeviceRGB")
+		stream.Data = rgb
+		if !opaque {
+			mask := newStream(w, h, "DeviceGray")
+			mask.Data = alpha
+			stream.Dict.Add("SMask", core.NewRef(e.writer.NewObject(mask)))
+		}
 	}
 
-	imgStream.Dict.Add("Width", core.NewInt(imgW))
-	imgStream.Dict.Add("Height", core.NewInt(imgH))
-	imgStream.Dict.Add("ColorSpace", core.NewName("DeviceRGB"))
-	imgStream.Dict.Add("BitsPerComponent", core.NewInt(8))
+	img := &pdfImage{obj: e.writer.NewObject(stream), w: w, h: h}
+	if e.images == nil {
+		e.images = make(map[int]*pdfImage)
+	}
+	e.images[blobIdx] = img
+	return img
+}
 
-	// Register as an indirect object and add to page resources.
-	xObjRef := e.writer.NewObject(imgStream)
-	imgName := fmt.Sprintf("Im%d", e.imgIdx)
-	e.imgIdx++
-	e.curPage.AddXObject(imgName, xObjRef)
+// renderPictureObject places an image from the blob store on the page.
+func (e *Exporter) renderPictureObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
+	img := e.embedImage(obj.BlobIdx)
+	if img == nil {
+		return
+	}
+	imgName := fmt.Sprintf("Im%d", obj.BlobIdx)
+	e.curPage.AddXObject(imgName, img.obj)
 
 	// Emit content stream operators to place the image.
 	// PDF coordinate origin is bottom-left; Y increases upward.

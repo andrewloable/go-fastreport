@@ -1,11 +1,18 @@
 package pdf_test
 
 import (
+	"bytes"
+	"compress/zlib"
 	"fmt"
+	"image"
 	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/andrewloable/go-fastreport/export/pdf"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
 )
@@ -224,5 +231,88 @@ func TestPDFExporter_Text_BreaksLongWord(t *testing.T) {
 	// 20 m's of 8.33pt do not fit 75pt: 9 + 9 + "mm b", after the line "a".
 	if n := strings.Count(got, "Tj"); n != 4 {
 		t.Errorf("got %d lines, want 4 in:\n%s", n, got)
+	}
+}
+
+// picturePages returns n pages that each show the same blob.
+func picturePages(data []byte, n int) *preview.PreparedPages {
+	pp := preview.New()
+	idx := pp.BlobStore.Add("img", data)
+	for i := 0; i < n; i++ {
+		pp.AddPage(595, 842, i+1)
+		_ = pp.AddBand(&preview.PreparedBand{Name: "b", Height: 50, Objects: []preview.PreparedObject{
+			{Kind: preview.ObjectTypePicture, BlobIdx: idx, Width: 40, Height: 40},
+		}})
+	}
+	return pp
+}
+
+func TestPDFExporter_Image_AlphaBecomesSMask(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	img.SetNRGBA(0, 0, color.NRGBA{R: 200, G: 100, B: 50, A: 128})
+	img.SetNRGBA(1, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	out := pdfOK(t, picturePages(buf.Bytes(), 1))
+	if !strings.Contains(out, "/SMask ") || !strings.Contains(out, "/DeviceGray") {
+		t.Fatal("transparent PNG has no /SMask")
+	}
+	var streams []string
+	for _, part := range strings.Split(out, "\nstream\n")[1:] {
+		zr, err := zlib.NewReader(strings.NewReader(part))
+		if err != nil {
+			continue // uncompressed content
+		}
+		data, _ := io.ReadAll(zr)
+		streams = append(streams, string(data))
+	}
+	joined := strings.Join(streams, "|")
+	if want := string([]byte{200, 100, 50, 10, 20, 30}); !strings.Contains(joined, want) {
+		t.Errorf("colours are not un-premultiplied RGB: %q", streams)
+	}
+	if want := string([]byte{128, 255}); !strings.Contains(joined, want) {
+		t.Errorf("alpha channel missing: %q", streams)
+	}
+
+	if out := pdfOK(t, picturePages(buildPNG(2, 2), 1)); strings.Contains(out, "/SMask") {
+		t.Error("opaque PNG has an /SMask")
+	}
+}
+
+func TestPDFExporter_Image_JPEGColorSpace(t *testing.T) {
+	var gray bytes.Buffer
+	if err := jpeg.Encode(&gray, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// image/jpeg cannot encode CMYK; the exporter only reads the frame header.
+	cmyk := []byte{0xFF, 0xD8,
+		0xFF, 0xC0, 0, 20, 8, 0, 8, 0, 8, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
+		0xFF, 0xDA, 0, 2}
+	for want, data := range map[string][]byte{
+		"/ColorSpace /DeviceRGB":  buildJPEG(8, 8),
+		"/ColorSpace /DeviceGray": gray.Bytes(),
+		"/ColorSpace /DeviceCMYK": cmyk,
+	} {
+		out := pdfOK(t, picturePages(data, 1))
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s", want)
+		}
+		if got := strings.Contains(out, "/Decode [ 1 0 1 0 1 0 1 0 ]"); got != (want == "/ColorSpace /DeviceCMYK") {
+			t.Errorf("%s: inverted /Decode = %v", want, got)
+		}
+	}
+}
+
+func TestPDFExporter_Image_SharedBetweenPages(t *testing.T) {
+	pp := picturePages(buildPNG(4, 4), 3)
+	pp.GetPage(0).Watermark = &preview.PreparedWatermark{Enabled: true, ImageBlobIdx: 0}
+	exp := pdf.NewExporter()
+	for run := 0; run < 2; run++ { // the second run must not reuse objects of the first
+		out := pdfOKWith(t, pp, exp)
+		if n := strings.Count(out, "/Subtype /Image"); n != 1 {
+			t.Errorf("run %d: %d image XObjects, want 1", run, n)
+		}
 	}
 }

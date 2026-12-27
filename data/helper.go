@@ -178,7 +178,7 @@ type Total struct {
 	// C# default: true (serialized only when false).
 	ResetAfterPrint bool
 	// ResetOnReprint controls whether the total resets when a band is reprinted.
-	// C# default: true (serialized only when false).
+	// C# default: false (serialized only when true).
 	ResetOnReprint bool
 	// EvaluateCondition is an optional filter expression applied per row.
 	EvaluateCondition string

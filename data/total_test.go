@@ -22,8 +22,8 @@ func TestNewAggregateTotal_Defaults(t *testing.T) {
 	if tot.TotalType != data.TotalTypeSum {
 		t.Errorf("TotalType default = %d, want Sum", tot.TotalType)
 	}
-	if !tot.ResetOnReprint {
-		t.Error("ResetOnReprint default should be true (matching C# default)")
+	if tot.ResetOnReprint {
+		t.Error("ResetOnReprint default should be false (C# Total constructor)")
 	}
 }
 
@@ -474,14 +474,11 @@ func TestAggregateTotal_EvaluatorAndPrintOn(t *testing.T) {
 	}
 }
 
-func TestAggregateTotal_ResetOnReprint_CanBeDisabled(t *testing.T) {
+func TestAggregateTotal_ResetOnReprint_CanBeEnabled(t *testing.T) {
 	tot := data.NewAggregateTotal("T")
+	tot.ResetOnReprint = true
 	if !tot.ResetOnReprint {
-		t.Fatal("default ResetOnReprint should be true")
-	}
-	tot.ResetOnReprint = false
-	if tot.ResetOnReprint {
-		t.Error("ResetOnReprint should be false after setting")
+		t.Error("ResetOnReprint should be true after setting")
 	}
 }
 

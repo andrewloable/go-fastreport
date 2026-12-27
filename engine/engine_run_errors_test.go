@@ -30,7 +30,7 @@ package engine
 //
 // Strategy for initParameters Calc-error: use an expression that the expr
 // evaluator rejects (e.g. "!!!invalid!!!") — same technique used in
-// sysvars_totals_coverage_test.go for accumulateTotals.
+// sysvars_totals_coverage_test.go for accumulateTotalsForBand.
 
 import (
 	"context"

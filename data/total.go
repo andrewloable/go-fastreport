@@ -44,7 +44,7 @@ type AggregateTotal struct {
 	// ResetAfterPrint resets the total after it is printed.
 	ResetAfterPrint bool
 	// ResetOnReprint controls whether the total resets when a band is reprinted
-	// (e.g. RepeatOnEveryPage). C# default is true.
+	// (e.g. RepeatOnEveryPage). C# default is false.
 	ResetOnReprint bool
 	// Evaluator is the name of the DataBand that drives this total.
 	Evaluator string
@@ -72,13 +72,11 @@ type AggregateTotal struct {
 	keepTotal *AggregateTotal
 }
 
-// NewAggregateTotal creates an AggregateTotal with defaults (TotalTypeSum,
-// ResetOnReprint=true matching C# default).
+// NewAggregateTotal creates an AggregateTotal with defaults (TotalTypeSum).
 func NewAggregateTotal(name string) *AggregateTotal {
 	return &AggregateTotal{
 		Name:           name,
 		TotalType:      TotalTypeSum,
-		ResetOnReprint: true,
 		distinctValues: make(map[any]struct{}),
 	}
 }

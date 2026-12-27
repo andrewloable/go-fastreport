@@ -361,10 +361,12 @@ func (e *ReportEngine) showBand(b report.Base) {
 			if e.report != nil {
 				visible := v.CalcVisibleExpression(expr, e.calcVisible)
 				if !visible {
+					e.processTotals(extractBandBase(b), false)
 					return
 				}
 			}
 		} else if !v.Visible() {
+			e.processTotals(extractBandBase(b), false)
 			return
 		}
 	}
@@ -374,6 +376,7 @@ func (e *ReportEngine) showBand(b report.Base) {
 	// (ReportTitle, PageHeader, etc.) via the GetBandBase() interface.
 	height := e.CalcBandHeight(b)
 	if height <= 0 {
+		e.processTotals(extractBandBase(b), true)
 		return
 	}
 
@@ -495,6 +498,8 @@ func (e *ReportEngine) showBand(b report.Base) {
 	if !isOverlay {
 		e.AdvanceY(height)
 	}
+
+	e.processTotals(extractBandBase(b), true)
 
 	// C# ShowBand calls ShowChildBand after the parent band has been rendered.
 	// This ensures the ChildBand (e.g. ReportTitleBand's Child1) appears
@@ -683,8 +688,9 @@ func (e *ReportEngine) runBands(bands []report.Base) error {
 		switch v := b.(type) {
 		case *band.DataBand:
 			// Skip invisible DataBands (e.g. drill-down groups where the data band
-			// is hidden by default and shown only on interactive click).
-			if !v.Visible() {
+			// is hidden by default and shown only on interactive click), unless a
+			// total counts their rows.
+			if !v.Visible() && !e.countsHiddenRows(v) {
 				continue
 			}
 			if err := e.RunDataBandFull(v); err != nil {

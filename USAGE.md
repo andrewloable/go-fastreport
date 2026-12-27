@@ -745,6 +745,11 @@ Then reference it as `[RegionTotal]` in any text object.
 Optional fields: `EvaluateCondition` (per-row filter expression),
 `IncludeInvisibleRows`, `ResetOnReprint`.
 
+A row is added after its data band has been printed, and `ResetAfterPrint` resets
+the total after the `PrintOn` band, whichever band that is (a page footer gives a
+total per page). A data band that prints the total it drives therefore shows the
+total of the rows before it.
+
 An empty `Evaluator` accumulates over every data band — a grand total.
 
 ---

@@ -2,7 +2,7 @@ package engine
 
 // sysvars_totals_coverage_test.go — targeted coverage for sysvars.go and totals.go
 // uncovered branches: nil-report/nil-dict guards in sync functions,
-// ensureSystemVariables zero-date path, resetGroupTotals with actual totals,
+// ensureSystemVariables zero-date path, resetTotalsForBand with actual totals,
 // initTotals nil-report/nil-dict paths.
 
 import (
@@ -161,12 +161,12 @@ func TestInitTotals_NilDict(t *testing.T) {
 	e.initTotals() // must not panic; dict is nil so should return early
 }
 
-// ── accumulateTotals: dict-sync inner loop ────────────────────────────────────
+// ── accumulateTotalsForBand: dict-sync inner loop ────────────────────────────────────
 
-// TestAccumulateTotals_DictSync exercises the inner loop inside accumulateTotals
+// TestAccumulateTotals_DictSync exercises the inner loop inside accumulateTotalsForBand
 // that syncs an AggregateTotal's value back to the matching simple Total in the
 // dictionary.  This requires both a simple Total and an AggregateTotal with the
-// same name, plus a data row so accumulateTotals actually runs.
+// same name, plus a data row so accumulateTotalsForBand actually runs.
 func TestAccumulateTotals_DictSync(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
@@ -180,25 +180,28 @@ func TestAccumulateTotals_DictSync(t *testing.T) {
 	dict.AddAggregateTotal(at)
 	r.SetDictionary(dict)
 
-	// Manually set up the engine and call accumulateTotals with an empty env.
+	// Manually set up the engine and call accumulateTotalsForBand with an empty env.
 	e := New(r)
 	if err := e.Run(DefaultRunOptions()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	e.aggregateTotals = dict.AggregateTotals()
 
-	// Call accumulateTotals directly — simulates one data row.
-	e.accumulateTotals()
+	// Call accumulateTotalsForBand directly — simulates one data row.
+	e.accumulateTotalsForBand("DB", true)
 
 	// The simple Total's Value should now be non-nil (count = 1).
 	simpleTot := dict.FindTotal("SyncTotal")
 	if simpleTot == nil {
 		t.Fatal("SyncTotal not found in dictionary")
 	}
+	if simpleTot.Value != 1 {
+		t.Errorf("SyncTotal = %v, want 1", simpleTot.Value)
+	}
 }
 
 // TestAccumulateTotals_ExpressionError exercises the continue branch in
-// accumulateTotals where e.report.Calc(at.Expression) returns an error.
+// accumulateTotalsForBand where e.report.Calc(at.Expression) returns an error.
 // This requires a non-Count total with an expression that fails to compile/evaluate.
 func TestAccumulateTotals_ExpressionError(t *testing.T) {
 	r := reportpkg.NewReport()
@@ -218,13 +221,13 @@ func TestAccumulateTotals_ExpressionError(t *testing.T) {
 	}
 
 	e.aggregateTotals = dict.AggregateTotals()
-	// When accumulateTotals calls Calc("!!!invalid!!!"), it returns an error,
+	// When accumulateTotalsForBand calls Calc("!!!invalid!!!"), it returns an error,
 	// hitting the "if err != nil { continue }" branch.
-	e.accumulateTotals()
+	e.accumulateTotalsForBand("DB", true)
 }
 
 // TestAccumulateTotals_ConditionBoolFalse_Continue exercises the continue branch
-// in accumulateTotals where EvaluateCondition returns bool false, causing the
+// in accumulateTotalsForBand where EvaluateCondition returns bool false, causing the
 // row to be skipped (the `ok && !b` branch).
 func TestAccumulateTotals_ConditionBoolFalse_Continue(t *testing.T) {
 	r := reportpkg.NewReport()
@@ -244,8 +247,8 @@ func TestAccumulateTotals_ConditionBoolFalse_Continue(t *testing.T) {
 	}
 
 	e.aggregateTotals = dict.AggregateTotals()
-	// accumulateTotals will evaluate SkipIt → false (bool), so continue is executed.
-	e.accumulateTotals()
+	// accumulateTotalsForBand will evaluate SkipIt → false (bool), so continue is executed.
+	e.accumulateTotalsForBand("DB", true)
 
 	// The total should remain at zero since the condition skipped accumulation.
 	if got := at.Value(); got != 0 {
@@ -253,11 +256,11 @@ func TestAccumulateTotals_ConditionBoolFalse_Continue(t *testing.T) {
 	}
 }
 
-// ── resetGroupTotals ──────────────────────────────────────────────────────────
+// ── resetTotalsForBand ──────────────────────────────────────────────────────────
 
-// TestResetGroupTotals_WithResetAfterPrint exercises the inner loop body of
-// resetGroupTotals, including the dictionary sync, when ResetAfterPrint=true.
-func TestResetGroupTotals_WithResetAfterPrint(t *testing.T) {
+// TestResetTotalsForBand_WithResetAfterPrint exercises the inner loop body of
+// resetTotalsForBand, including the dictionary sync, when ResetAfterPrint=true.
+func TestResetTotalsForBand_WithResetAfterPrint(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
 
@@ -269,6 +272,7 @@ func TestResetGroupTotals_WithResetAfterPrint(t *testing.T) {
 	at := data.NewAggregateTotal("GroupSum")
 	at.TotalType = data.TotalTypeSum
 	at.Expression = "Value"
+	at.PrintOn = "GF"
 	at.ResetAfterPrint = true
 	dict.AddAggregateTotal(at)
 
@@ -281,17 +285,15 @@ func TestResetGroupTotals_WithResetAfterPrint(t *testing.T) {
 	// Simulate some accumulation so Reset() actually does something.
 	_ = at.Add(float64(42))
 
-	// resetGroupTotals should reset the total and zero the simple total.
-	e.resetGroupTotals()
+	// resetTotalsForBand should reset the total and zero the simple total.
+	e.resetTotalsForBand("GF", false)
 
-	if v := at.Value(); v != nil {
-		// After Reset, Value() should return zero/nil depending on implementation.
-		// We just verify the call path was reached without panic.
-		_ = v
+	if at.Value() != 0.0 || simpleTot.Value != 0.0 {
+		t.Errorf("after reset: total %v, dictionary %v, want 0", at.Value(), simpleTot.Value)
 	}
 }
 
-// TestAccumulateTotals_ConditionNonBool exercises the branch in accumulateTotals
+// TestAccumulateTotals_ConditionNonBool exercises the branch in accumulateTotalsForBand
 // where EvaluateCondition evaluates to a non-bool value (the !ok guard).
 // When the condition expression returns a non-bool, the row should still be
 // accumulated (the condition is treated as "pass").
@@ -318,15 +320,16 @@ func TestAccumulateTotals_ConditionNonBool(t *testing.T) {
 	}
 }
 
-// TestResetGroupTotals_NoResetAfterPrint verifies that totals with
+// TestResetTotalsForBand_NoResetAfterPrint verifies that totals with
 // ResetAfterPrint=false are NOT reset.
-func TestResetGroupTotals_NoResetAfterPrint(t *testing.T) {
+func TestResetTotalsForBand_NoResetAfterPrint(t *testing.T) {
 	r := reportpkg.NewReport()
 	dict := data.NewDictionary()
 
 	at := data.NewAggregateTotal("PersistTotal")
 	at.TotalType = data.TotalTypeSum
 	at.Expression = "Value"
+	at.PrintOn = "GF"
 	at.ResetAfterPrint = false
 	dict.AddAggregateTotal(at)
 	r.SetDictionary(dict)
@@ -335,13 +338,15 @@ func TestResetGroupTotals_NoResetAfterPrint(t *testing.T) {
 	e.aggregateTotals = dict.AggregateTotals()
 	_ = at.Add(float64(10))
 
-	e.resetGroupTotals() // must not reset at
-	// The total should still have its accumulated value.
+	e.resetTotalsForBand("GF", false) // must not reset at
+	if at.Value() != 10.0 {
+		t.Errorf("PersistTotal = %v, want 10", at.Value())
+	}
 }
 
-// TestResetGroupTotals_WithNilDictInReport exercises the code path inside
-// resetGroupTotals where e.report.Dictionary() returns nil.
-func TestResetGroupTotals_WithNilDictInReport(t *testing.T) {
+// TestResetTotalsForBand_WithNilDictInReport exercises the code path inside
+// resetTotalsForBand where e.report.Dictionary() returns nil.
+func TestResetTotalsForBand_WithNilDictInReport(t *testing.T) {
 	r := reportpkg.NewReport()
 	// Explicitly set dictionary to nil so r.Dictionary() returns nil.
 	r.SetDictionary(nil)
@@ -349,12 +354,13 @@ func TestResetGroupTotals_WithNilDictInReport(t *testing.T) {
 
 	at := data.NewAggregateTotal("NilDictTotal")
 	at.TotalType = data.TotalTypeSum
+	at.PrintOn = "GF"
 	at.ResetAfterPrint = true
 	e.aggregateTotals = []*data.AggregateTotal{at}
 	_ = at.Add(float64(5))
 
 	// Should not panic even though e.report.Dictionary() is nil.
-	e.resetGroupTotals()
+	e.resetTotalsForBand("GF", false)
 }
 
 // ── HierarchyLevel / HierarchyRow# syncing ────────────────────────────────────
@@ -489,17 +495,17 @@ func TestEndKeep_SyncsTotalToDictionary(t *testing.T) {
 	e := New(r)
 	e.initTotals()
 	e.StartKeep()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	e.EndKeep()
 	if got := dict.FindTotal("KT").Value; got != 1 {
 		t.Errorf("total after EndKeep = %v, want 1", got)
 	}
 
 	e.StartKeep()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	e = New(r)
 	e.initTotals()
-	e.accumulateTotalsForBand("DB")
+	e.accumulateTotalsForBand("DB", true)
 	if got := dict.FindTotal("KT").Value; got != 1 {
 		t.Errorf("total in next run = %v, want 1", got)
 	}

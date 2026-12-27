@@ -33,6 +33,7 @@ func (e *ReportEngine) renderSubreport(sr *object.SubreportObject) {
 		return
 	}
 	bands := pg.Bands()
+	defer e.report.SetCalcContext(e.report.CalcContext()) // restore the parent band's row
 
 	// Apply master-detail relation filters so subreport data bands are
 	// filtered to the current parent row. Save and restore the masterDataBand

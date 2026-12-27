@@ -141,17 +141,6 @@ func TestProcessAtToEngineState_AllCases(t *testing.T) {
 	}
 }
 
-// ── resetGroupTotals ──────────────────────────────────────────────────────────
-
-func TestResetGroupTotals_ResetsResetAfterPrintTotals(t *testing.T) {
-	e := newInternalEngine(t)
-	if err := e.Run(DefaultRunOptions()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	// resetGroupTotals with no aggregateTotals — should be a no-op, no panic.
-	e.resetGroupTotals()
-}
-
 func TestEndKeepReprint_MergesIntoMainLists(t *testing.T) {
 	e := newInternalEngine(t)
 	b1 := band.NewBandBase()

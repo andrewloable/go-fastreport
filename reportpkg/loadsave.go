@@ -1014,7 +1014,7 @@ func deserializeTotal(rdr *serial.Reader) *data.Total {
 	// C# Total constructor: resetAfterPrint = true (Total.cs constructor).
 	// C# Serialize only writes "ResetAfterPrint" when it differs from the default (true).
 	// Therefore: absent attribute → true; "ResetAfterPrint=false" → false.
-	// ResetOnReprint default is also true; only written when false.
+	// The constructor leaves resetOnReprint false; it is only written when true.
 	t := &data.Total{
 		Name:                 rdr.ReadStr("Name", ""),
 		Expression:           rdr.ReadStr("Expression", ""),
@@ -1022,7 +1022,7 @@ func deserializeTotal(rdr *serial.Reader) *data.Total {
 		Evaluator:            rdr.ReadStr("Evaluator", ""),
 		PrintOn:              rdr.ReadStr("PrintOn", ""),
 		ResetAfterPrint:      rdr.ReadBool("ResetAfterPrint", true),  // C# default is true
-		ResetOnReprint:       rdr.ReadBool("ResetOnReprint", true),   // C# default is true
+		ResetOnReprint:       rdr.ReadBool("ResetOnReprint", false),
 		EvaluateCondition:    rdr.ReadStr("EvaluateCondition", ""),
 		IncludeInvisibleRows: rdr.ReadBool("IncludeInvisibleRows", false),
 	}

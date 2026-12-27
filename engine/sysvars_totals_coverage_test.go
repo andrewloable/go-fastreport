@@ -401,7 +401,6 @@ func TestSyncPageVariables_SetsHierarchyLevel(t *testing.T) {
 
 	e.hierarchyLevel = 3
 	e.hierarchyRowNo = "2.1.4"
-	e.date = e.date // ensure non-zero
 	e.syncPageVariables()
 
 	d := e.report.Dictionary()
@@ -422,7 +421,6 @@ func TestSyncPageVariables_SetsHierarchyLevel(t *testing.T) {
 // C# ref: PageVariable.Name = "Page" (SystemVariables.cs:92).
 func TestEnsureSystemVariables_SetsPageAlias(t *testing.T) {
 	e := engineWithDict(t)
-	e.date = e.date // ensure non-zero date
 	e.ensureSystemVariables()
 
 	d := e.report.Dictionary()

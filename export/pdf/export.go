@@ -9,7 +9,9 @@ import (
 	_ "image/png"  // register PNG decoder
 	"io"
 	"math"
+	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/pdf/core"
@@ -46,6 +48,9 @@ type Exporter struct {
 
 	// sigFields accumulates /Widget annotation references for the /AcroForm.
 	sigFields []*core.IndirectObject
+
+	// pageLinks holds page-number links until Finish, when all pages exist.
+	pageLinks []pageLink
 
 	// Document metadata — written to the PDF /Info dictionary in Finish().
 	// These match C# PDFSimpleExport.Config.cs properties.
@@ -120,6 +125,7 @@ func (e *Exporter) Start() error {
 	e.writer = NewWriter()
 	e.images = nil
 	e.sigFields = nil
+	e.pageLinks = nil
 
 	// Build catalog → pages tree.
 	e.pages = NewPages(e.writer)
@@ -825,29 +831,16 @@ func (e *Exporter) renderHyperlinkAnnotation(b *preview.PreparedBand, obj previe
 		annotDict.Add("A", actionDict)
 
 	case hyperlinkPageNumber:
-		// Internal GoTo action — navigate to the Nth page.
-		pages := e.pages.PageList()
+		// Internal GoTo action — navigate to the Nth page of the report.
 		pageNo := 0
 		for _, c := range obj.HyperlinkValue {
 			if c >= '0' && c <= '9' {
 				pageNo = pageNo*10 + int(c-'0')
 			}
 		}
-		pageNo-- // convert 1-based to 0-based
-		if pageNo >= 0 && pageNo < len(pages) {
-			dest := core.NewArray(
-				core.NewRef(pages[pageNo].Obj()),
-				core.NewName("XYZ"),
-				core.NewInt(0),
-				core.NewFloat(pages[pageNo].Height),
-				core.NewInt(0),
-			)
-			actionDict := core.NewDictionary()
-			actionDict.Add("Type", core.NewName("Action"))
-			actionDict.Add("S", core.NewName("GoTo"))
-			actionDict.Add("D", dest)
-			annotDict.Add("A", actionDict)
-		}
+		// The target may not be written yet: see writePageLinks.
+		e.pageLinks = append(e.pageLinks, pageLink{e.curPage, annotDict, pageNo - 1})
+		return
 
 	case hyperlinkBookmark:
 		// GoTo named destination.
@@ -859,6 +852,48 @@ func (e *Exporter) renderHyperlinkAnnotation(b *preview.PreparedBand, obj previe
 	}
 
 	e.curPage.AddAnnotation(annotDict)
+}
+
+// pageLink is a link annotation whose target page is not resolved yet.
+type pageLink struct {
+	page    *Page
+	annot   *core.Dictionary
+	pageIdx int // zero-based index in the report
+}
+
+// exportedPage returns the PDF page for a zero-based report page index, or nil
+// if that page is not part of the export.
+func (e *Exporter) exportedPage(reportIdx int) *Page {
+	pages := e.pages.PageList()
+	for i, idx := range e.Pages() {
+		if idx == reportIdx && i < len(pages) {
+			return pages[i]
+		}
+	}
+	return nil
+}
+
+// writePageLinks adds the collected page-number links to their pages. Links to
+// pages that are not exported are dropped.
+func (e *Exporter) writePageLinks() {
+	for _, l := range e.pageLinks {
+		target := e.exportedPage(l.pageIdx)
+		if target == nil {
+			continue
+		}
+		actionDict := core.NewDictionary()
+		actionDict.Add("Type", core.NewName("Action"))
+		actionDict.Add("S", core.NewName("GoTo"))
+		actionDict.Add("D", core.NewArray(
+			core.NewRef(target.Obj()),
+			core.NewName("XYZ"),
+			core.NewInt(0),
+			core.NewFloat(target.Height),
+			core.NewInt(0),
+		))
+		l.annot.Add("A", actionDict)
+		l.page.AddAnnotation(l.annot)
+	}
 }
 
 // renderDigitalSignatureField creates a PDF /Widget annotation for a digital
@@ -1130,6 +1165,7 @@ func (e *Exporter) Finish() error {
 		return nil
 	}
 	if e.catalog != nil && e.pp != nil {
+		e.writePageLinks()
 		e.writeOutlines()
 		e.writeNamedDests()
 	}
@@ -1162,7 +1198,6 @@ func (e *Exporter) writeOutlines() {
 	if outline == nil || len(outline.Root.Children) == 0 {
 		return
 	}
-	pages := e.pages.PageList()
 
 	// Recursive builder — returns the outline item indirect object.
 	// We forward-declare buildItem so it can recurse.
@@ -1178,8 +1213,7 @@ func (e *Exporter) writeOutlines() {
 		dict.Add("Parent", core.NewRef(parentRef))
 
 		// /Dest [pageRef /XYZ left top zoom]
-		if item.PageIdx >= 0 && item.PageIdx < len(pages) {
-			pg := pages[item.PageIdx]
+		if pg := e.exportedPage(item.PageIdx); pg != nil {
 			// Y in PDF is bottom-up; convert OffsetY (top-down pixels) to points.
 			yPt := pg.Height - float64(export.PixelsToPoints(item.OffsetY))
 			dest := core.NewArray(
@@ -1261,15 +1295,20 @@ func (e *Exporter) writeNamedDests() {
 	if bk == nil || bk.Count() == 0 {
 		return
 	}
-	pages := e.pages.PageList()
 
 	// Build a flat /Names array: [(name1) dest1 (name2) dest2 ...]
+	// A name tree must be sorted: readers search it.
+	sorted := slices.Clone(bk.All())
+	slices.SortStableFunc(sorted, func(a, b *preview.Bookmark) int {
+		// Order of the UTF-16 strings that are written.
+		return slices.Compare(utf16.Encode([]rune(a.Name)), utf16.Encode([]rune(b.Name)))
+	})
 	namesArr := core.NewArray()
-	for _, bookmark := range bk.All() {
-		if bookmark.PageIdx < 0 || bookmark.PageIdx >= len(pages) {
+	for _, bookmark := range sorted {
+		pg := e.exportedPage(bookmark.PageIdx)
+		if pg == nil {
 			continue
 		}
-		pg := pages[bookmark.PageIdx]
 		yPt := pg.Height - float64(export.PixelsToPoints(bookmark.OffsetY))
 		dest := core.NewArray(
 			core.NewRef(pg.Obj()),

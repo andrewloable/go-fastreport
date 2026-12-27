@@ -9,9 +9,12 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/andrewloable/go-fastreport/export"
 	"github.com/andrewloable/go-fastreport/export/pdf"
 	"github.com/andrewloable/go-fastreport/preview"
 	"github.com/andrewloable/go-fastreport/style"
@@ -417,5 +420,90 @@ func TestPDFExporter_AddFont_Invalid(t *testing.T) {
 	}
 	if err := exp.AddFont("", false, false, gomono.TTF); err == nil {
 		t.Error("empty family: want an error")
+	}
+}
+
+// linkedPages returns three pages; page 1 links to targets, one link each.
+func linkedPages(targets ...string) *preview.PreparedPages {
+	pp := preview.New()
+	for i := 0; i < 3; i++ {
+		pp.AddPage(595, 842, i+1)
+		b := &preview.PreparedBand{Name: "b", Height: 50}
+		if i == 0 {
+			for _, target := range targets {
+				b.Objects = append(b.Objects, preview.PreparedObject{
+					Kind: preview.ObjectTypeText, Text: "link", Width: 40, Height: 20,
+					Font:          style.Font{Name: "Arial", Size: 10},
+					HyperlinkKind: 2, HyperlinkValue: target,
+				})
+			}
+		}
+		_ = pp.AddBand(b)
+		pp.Outline.Add(fmt.Sprintf("Page %d", i+1), i, 0)
+		pp.Outline.LevelUp()
+		// Named in reverse order: the name tree must be sorted.
+		pp.Bookmarks.Add(&preview.Bookmark{Name: string(rune('C' - i)), PageIdx: i})
+	}
+	return pp
+}
+
+// pageRefs returns the "N 0 R" references of the pages, in order.
+func pageRefs(t *testing.T, out string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`/Kids \[ ((?:\d+ 0 R )*)\]`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no /Kids")
+	}
+	return regexp.MustCompile(`\d+ 0 R`).FindAllString(m[1], -1)
+}
+
+// dests returns the page references of all entries matching prefix [ N 0 R /XYZ.
+func dests(out, prefix string) []string {
+	var refs []string
+	for _, m := range regexp.MustCompile(prefix+` \[ (\d+ 0 R) /XYZ`).FindAllStringSubmatch(out, -1) {
+		refs = append(refs, m[1])
+	}
+	return refs
+}
+
+func TestPDFExporter_PageLinks(t *testing.T) {
+	out := pdfOK(t, linkedPages("2", "3", "1", "4", "x"))
+	pages := pageRefs(t, out)
+	if got, want := dests(out, "/D"), []string{pages[1], pages[2], pages[0]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("link targets %v, want %v", got, want)
+	}
+	if n := strings.Count(out, "/Subtype /Link"); n != 3 {
+		t.Errorf("%d link annotations, want 3 (links to missing pages are dropped)", n)
+	}
+	// Bookmarks A, B, C are on pages 3, 2, 1.
+	if got, want := dests(out, "<FEFF00..>"), []string{pages[2], pages[1], pages[0]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("named destinations %v, want %v", got, want)
+	}
+}
+
+func TestPDFExporter_PageLinks_CustomRange(t *testing.T) {
+	exp := pdf.NewExporter()
+	exp.PageRange = export.PageRangeCustom
+	exp.PageNumbers = "1,3"
+	out := pdfOKWith(t, linkedPages("2", "3"), exp)
+	pages := pageRefs(t, out)
+	if got, want := dests(out, "/D"), []string{pages[1]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("link targets %v, want %v", got, want)
+	}
+	// The outline item "Page 3" points at the second exported page.
+	if got, want := dests(out, `0033> /Parent \d+ 0 R /Dest`), []string{pages[1]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("outline target of page 3 is %v, want %v", got, want)
+	}
+	if got, want := dests(out, `/Dest`), []string{pages[0], pages[1]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("outline targets %v, want %v", got, want)
+	}
+	if got, want := dests(out, "<FEFF00..>"), []string{pages[1], pages[0]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("named destinations %v, want %v", got, want)
+	}
+
+	exp.PageNumbers = "2"
+	out = pdfOKWith(t, linkedPages(), exp)
+	if got, want := dests(out, "/Dest"), pageRefs(t, out); !reflect.DeepEqual(got, want) {
+		t.Errorf("outline targets %v, want only page 2 = %v", got, want)
 	}
 }

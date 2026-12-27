@@ -1494,7 +1494,7 @@ func TestDeserializeTotal_NewFields(t *testing.T) {
 
 // TestSerializeTotal_NewFields verifies that ResetAfterPrint, EvaluateCondition,
 // and IncludeInvisibleRows are written to FRX when non-default.
-// ResetAfterPrint and ResetOnReprint are written only when false (C# default is true).
+// ResetAfterPrint is written only when false, ResetOnReprint only when true.
 func TestSerializeTotal_NewFields(t *testing.T) {
 	r := NewReport()
 	pg := NewReportPage()
@@ -1505,7 +1505,7 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 		Expression:           "[Qty]",
 		TotalType:            data.TotalTypeCount,
 		ResetAfterPrint:      false, // non-default (C# default is true)
-		ResetOnReprint:       false, // non-default (C# default is true)
+		ResetOnReprint:       true,  // non-default (C# default is false)
 		EvaluateCondition:    "[Active]",
 		IncludeInvisibleRows: true,
 	})
@@ -1515,7 +1515,7 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 	}
 	for _, want := range []string{
 		`ResetAfterPrint="false"`,
-		`ResetOnReprint="false"`,
+		`ResetOnReprint="true"`,
 		`EvaluateCondition="[Active]"`,
 		`IncludeInvisibleRows="true"`,
 	} {
@@ -1525,8 +1525,8 @@ func TestSerializeTotal_NewFields(t *testing.T) {
 	}
 }
 
-// TestSerializeTotal_DefaultsOmitted verifies that ResetAfterPrint/ResetOnReprint (true by
-// default) and IncludeInvisibleRows (false by default) are omitted when default.
+// TestSerializeTotal_DefaultsOmitted verifies that ResetAfterPrint (true by
+// default), ResetOnReprint and IncludeInvisibleRows (false by default) are omitted when default.
 func TestSerializeTotal_DefaultsOmitted(t *testing.T) {
 	r := NewReport()
 	pg := NewReportPage()
@@ -1536,7 +1536,6 @@ func TestSerializeTotal_DefaultsOmitted(t *testing.T) {
 		Name:            "T1",
 		Expression:      "[Amount]",
 		ResetAfterPrint: true, // default — should NOT be written
-		ResetOnReprint:  true, // default — should NOT be written
 	})
 	xml, err := r.SaveToString()
 	if err != nil {
@@ -1603,9 +1602,9 @@ func TestDeserializeTotal_ResetAfterPrint_DefaultTrue(t *testing.T) {
 	if !t1.ResetAfterPrint {
 		t.Error("ResetAfterPrint should be true when absent from FRX (matches C# default)")
 	}
-	// ResetOnReprint defaults to true as well.
-	if !t1.ResetOnReprint {
-		t.Error("ResetOnReprint should be true when absent from FRX (matches C# default)")
+	// The C# constructor leaves ResetOnReprint false, so FRX files write "true".
+	if t1.ResetOnReprint {
+		t.Error("ResetOnReprint should be false when absent from FRX (matches C# default)")
 	}
 }
 

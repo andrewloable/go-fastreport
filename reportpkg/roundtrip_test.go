@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -273,6 +274,8 @@ func TestFRXRoundTrip_NoLoss(t *testing.T) {
 
 // TestFRXRoundTrip_SameHTML renders every sample report and its saved copy.
 func TestFRXRoundTrip_SameHTML(t *testing.T) {
+	// Some reports print the current time, which may pass a second between the two renders.
+	clock := regexp.MustCompile(`\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M`)
 	if testing.Short() {
 		t.Skip("renders all sample reports twice")
 	}
@@ -323,7 +326,7 @@ func TestFRXRoundTrip_SameHTML(t *testing.T) {
 		exp := html.NewExporter()
 		exp.EmbedCSS = true
 		err := exp.Export(e.PreparedPages(), &buf)
-		return buf.String(), err
+		return clock.ReplaceAllString(buf.String(), "NOW"), err
 	}
 	// Relative data paths of the copies are resolved against their directory.
 	dir := t.TempDir()

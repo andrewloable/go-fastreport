@@ -195,3 +195,24 @@ func TestPDFExporter_SignatureAppearanceIsForm(t *testing.T) {
 	}
 	wantAll(t, buf.String(), "/Type /XObject /Subtype /Form /BBox [ 0 0 30")
 }
+
+func TestPDFExporter_CheckBoxSymbols(t *testing.T) {
+	obj := preview.PreparedObject{Kind: preview.ObjectTypeCheckBox, Width: 20, Height: 20}
+	if got := objectContent(t, obj); strings.Contains(got, " S") || strings.Contains(got, " re") {
+		t.Errorf("unchecked box without symbol and border draws:\n%s", got)
+	}
+	obj.Checked, obj.CheckedSymbol, obj.CheckColor = true, 1, color.RGBA{R: 255, A: 255}
+	got := objectContent(t, obj)
+	if strings.Count(got, "1.0000 0.0000 0.0000 RG") != 2 || strings.Count(got, " S Q") != 2 || strings.Contains(got, " re") {
+		t.Errorf("want two red lines and no box:\n%s", got)
+	}
+	obj.CheckedSymbol = 3
+	obj.FillColor = color.RGBA{G: 255, A: 255}
+	obj.Border = redBorder(1)
+	obj.Border.VisibleLines = style.BorderLinesAll
+	got = objectContent(t, obj)
+	wantAll(t, got, "0.0000 1.0000 0.0000 rg", " f Q")
+	if n := strings.Count(got, " S Q"); n != 4 {
+		t.Errorf("%d border lines, want 4:\n%s", n, got)
+	}
+}

@@ -269,28 +269,6 @@ func TestCanPrint_PrintOnLogic(t *testing.T) {
 		t.Error("PrintOnAllPages should print on all pages")
 	}
 
-	// PrintOnOddPages (1-based): page 1 is odd.
-	rc2 := report.NewReportComponentBase()
-	rc2.SetPrintOn(report.PrintOnOddPages)
-	rc2.SetVisible(true)
-	if !e.CanPrint(rc2, 0, 5) { // pageIndex 0 = page 1 = odd
-		t.Error("PrintOnOddPages: page 1 (index 0) should print")
-	}
-	if e.CanPrint(rc2, 1, 5) { // pageIndex 1 = page 2 = even
-		t.Error("PrintOnOddPages: page 2 (index 1) should NOT print")
-	}
-
-	// PrintOnEvenPages: page 2 is even.
-	rc3 := report.NewReportComponentBase()
-	rc3.SetPrintOn(report.PrintOnEvenPages)
-	rc3.SetVisible(true)
-	if e.CanPrint(rc3, 0, 5) { // page 1 = odd
-		t.Error("PrintOnEvenPages: page 1 should NOT print")
-	}
-	if !e.CanPrint(rc3, 1, 5) { // page 2 = even
-		t.Error("PrintOnEvenPages: page 2 should print")
-	}
-
 	// PrintOnFirstPage: only first page.
 	rc4 := report.NewReportComponentBase()
 	rc4.SetPrintOn(report.PrintOnFirstPage)

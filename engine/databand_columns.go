@@ -133,7 +133,9 @@ func (e *ReportEngine) showBandInColumn(db *band.DataBand, cs *dataBandColumnSta
 		for i := range pb.Objects {
 			pb.Objects[i].Left += xOffset
 		}
-		_ = e.preparedPages.AddBand(pb)
+		if e.canPrintHere(bb, false) {
+			_ = e.preparedPages.AddBand(pb)
+		}
 	}
 
 	// Advance to the next column. When all columns are filled, advance Y.

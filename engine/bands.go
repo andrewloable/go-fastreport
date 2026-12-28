@@ -21,48 +21,63 @@ var defaultTextColor = color.RGBA{A: 255}
 
 // ── CanPrint ──────────────────────────────────────────────────────────────────
 
-// CanPrint returns true if obj should be rendered on the current page.
-// It evaluates the PrintOn bitmask against the current page position.
-// pageIndex is the zero-based index of the current page in PreparedPages.
-// totalPages is the total number of prepared pages.
-//
-// Each bit in PrintOn is treated as an independent "allow" condition;
-// the component prints if ANY enabled condition matches the current page.
-// PrintOnAllPages (0) always prints.
+// CanPrint reports whether obj is printed on the page with the zero-based index
+// pageIndex. totalPages is the number of pages, or 0 when it is not known yet;
+// it is known in the second pass of a DoublePass report.
+// C# ref: ReportEngine.Bands.cs CanPrint, line 259.
 func (e *ReportEngine) CanPrint(obj *report.ReportComponentBase, pageIndex, totalPages int) bool {
-	if !obj.Visible() {
+	return obj.Visible() && printsOn(obj.PrintOn(), pageIndex, pageIndex == 0, pageIndex == totalPages-1, false)
+}
+
+// printsOn evaluates mask as C# does. FirstPage and LastPage are needed to print
+// there, but only alone or together do they print there without the flag for odd
+// or even pages. As in C#, the page with index 1 is odd: with the cover page that
+// reports with odd and even pages usually have, it is the first numbered page.
+func printsOn(mask report.PrintOn, pageIndex int, first, last, repeated bool) bool {
+	const (
+		firstPage = report.PrintOnFirstPage
+		lastPage  = report.PrintOnLastPage
+		single    = report.PrintOnSinglePage
+	)
+	switch {
+	case mask == report.PrintOnAllPages:
+		return true // stands for the C# default, all flags
+	case repeated:
+		return mask&report.PrintOnRepeatedBand != 0
+	case first && last:
+		return mask&single != 0
+	case first && (mask == firstPage || mask == firstPage|single || mask == firstPage|lastPage),
+		last && (mask == lastPage || mask == lastPage|single || mask == firstPage|lastPage):
+		return true
+	case first && mask&firstPage == 0, last && mask&lastPage == 0:
 		return false
+	case pageIndex%2 == 1:
+		return mask&report.PrintOnOddPages != 0
 	}
+	return mask&report.PrintOnEvenPages != 0
+}
 
-	printOn := obj.PrintOn()
-
-	// PrintOnAllPages (zero value) — always print.
-	if printOn == report.PrintOnAllPages {
+// canPrintHere reports whether PrintOn lets obj print on the current page.
+// repeated is the flag of its band.
+func (e *ReportEngine) canPrintHere(obj any, repeated bool) bool {
+	c, ok := obj.(interface{ PrintOn() report.PrintOn })
+	if !ok || c.PrintOn() == report.PrintOnAllPages {
 		return true
 	}
+	// The number of pages is 0 while it is not known.
+	total := 0
+	if i := e.curPage - e.firstReportPage; i >= 0 && i < len(e.pageNumbers) {
+		total = e.GetLogicalTotalPages()
+	}
+	return printsOn(c.PrintOn(), e.curPage, e.curPage == e.firstReportPage, e.curPage == total-1, repeated)
+}
 
-	isFirstPage := pageIndex == 0
-	isLastPage := pageIndex == totalPages-1
-	isSinglePage := isFirstPage && isLastPage
-	pageNumber := pageIndex + 1 // 1-based page number for odd/even check
-
-	canPrint := false
-	if (printOn&report.PrintOnOddPages) != 0 && pageNumber%2 == 1 {
-		canPrint = true
-	}
-	if (printOn&report.PrintOnEvenPages) != 0 && pageNumber%2 == 0 {
-		canPrint = true
-	}
-	if (printOn&report.PrintOnFirstPage) != 0 && isFirstPage {
-		canPrint = true
-	}
-	if (printOn&report.PrintOnLastPage) != 0 && isLastPage {
-		canPrint = true
-	}
-	if (printOn&report.PrintOnSinglePage) != 0 && isSinglePage {
-		canPrint = true
-	}
-	return canPrint
+// enterBand notes that the objects printed next belong to b, and returns a func
+// that goes back to the band before.
+func (e *ReportEngine) enterBand(b *band.BandBase) func() {
+	saved := e.bandRepeated
+	e.bandRepeated = b.Repeated()
+	return func() { e.bandRepeated = saved }
 }
 
 // ── CalcBandHeight ────────────────────────────────────────────────────────────
@@ -509,6 +524,7 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) (openOutline bool) {
 	// C# runs the script handler in BandBase.SaveState, before it looks at Visible,
 	// so it also runs for a hidden band.
 	e.fireBandScript(b)
+	defer e.enterBand(b)()
 
 	// Evaluate VisibleExpression on the band itself, mirroring C# CanPrint()
 	// (ReportEngine.Bands.cs line 259) which is called on the band by
@@ -589,9 +605,13 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) (openOutline bool) {
 	// once its objects are known.
 	// C# ref: ReportEngine.Bands.cs AddToPreparedPages line 387.
 	breakHere := false
-	if e.outputBand == nil && b.FlagCheckFreeSpace && e.effectiveFreeSpace() < height {
+	firstPart := height
+	if e.outputBand == nil {
+		firstPart = e.firstPartHeight(b, height)
+	}
+	if e.outputBand == nil && b.FlagCheckFreeSpace && e.effectiveFreeSpace() < firstPart {
 		breakHere = e.effectiveFreeSpace() > 0 && (b.CanBreak() || b.FlagMustBreak ||
-			(b.AbsRowNo() == 1 && height > e.pageHeight-e.PageFooterHeight()))
+			(b.AbsRowNo() == 1 && firstPart > e.pageHeight-e.PageFooterHeight()))
 		if !breakHere {
 			e.startNewPageForCurrent()
 		}
@@ -642,7 +662,16 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) (openOutline bool) {
 	// The entry points to the place found above. C# ref: AddToPreparedPages.
 	openOutline = e.addBandOutline(b)
 
-	if e.outputBand != nil {
+	// C# checks PrintOn when it adds the band: a band that is not printed there
+	// takes no space on the page, but does in a parent band.
+	// ponytail: checked once; the parts of a band that breaks go with the first.
+	if !e.canPrintHere(b, b.Repeated()) {
+		if e.outputBand == nil {
+			height = 0
+		} else if bottom := e.outputBandOffsetY + e.curY + height; bottom > e.outputBand.Height {
+			e.outputBand.Height = bottom
+		}
+	} else if e.outputBand != nil {
 		// PrintOnParent mode: merge this subreport band's objects directly into
 		// the parent band's PreparedBand, offset by the subreport position.
 		tmp := &preview.PreparedBand{Width: b.Width(), Height: height}
@@ -763,7 +792,10 @@ func (e *ReportEngine) showFullBandOnce(b *band.BandBase) (openOutline bool) {
 			// If splitPreparedBandAcrossPages ran first it would copy the full-width
 			// objects into each slice and the later horizontal split would operate on
 			// the already-discarded original pb — leaving overflow columns on all pages.
-			if e.pendingHSplit != nil {
+			if e.addHardBreakParts(b, pb, layout.shifts) {
+				// curY has been advanced part by part.
+				height = 0
+			} else if e.pendingHSplit != nil {
 				needsVSplit := pb.Height > e.FreeSpace() && e.FreeSpace() > 0 && e.pageHeight > 0
 				if needsVSplit {
 					// Combined AcrossThenDown split: horizontal first, vertical per group.
@@ -873,7 +905,7 @@ func (e *ReportEngine) GetBandHeightWithChildren(b *band.BandBase) float32 {
 	result := float32(0)
 	cur := b
 	for cur != nil {
-		include := cur.Visible()
+		include := cur.Visible() && e.canPrintHere(cur, cur.Repeated())
 		if !include {
 			// C# special case: include height if VisibleExpression contains "TotalPages"
 			// and we are in the final pass. This reserves correct space for bands
@@ -979,36 +1011,11 @@ func applyAnchorAdjustments(bb *band.BandBase, pb *preview.PreparedBand, startId
 		Anchor() report.AnchorStyle
 	}
 
-	// poIdx tracks our position in pb.Objects. We start at startIdx and advance
-	// by 1 per successfully built source object (buildPreparedObject returned
-	// non-nil). Extra entries added for children/cells are skipped because we
-	// only care about the primary slot for each source object.
-	poIdx := startIdx
-	for i := 0; i < objs.Len(); i++ {
-		obj := objs.Get(i)
-		if poIdx >= len(pb.Objects) {
-			break
-		}
-
-		// Skip invisible objects — buildPreparedObject returned nil for these.
-		type hasVisible interface{ Visible() bool }
-		if v, ok := obj.(hasVisible); ok && !v.Visible() {
+	for i, poIdx := range preparedIndexes(objs, pb, startIdx) {
+		if poIdx < 0 {
 			continue
 		}
-
-		// Skip objects with no geometry — buildPreparedObject returned nil.
-		type hasGeom interface {
-			Left() float32
-			Top() float32
-			Width() float32
-			Height() float32
-		}
-		if _, ok := obj.(hasGeom); !ok {
-			continue
-		}
-
-		// poIdx now points to the primary PreparedObject for this source object.
-		if anc, ok := obj.(hasAnchor); ok {
+		if anc, ok := objs.Get(i).(hasAnchor); ok {
 			a := anc.Anchor()
 			po := &pb.Objects[poIdx]
 
@@ -1042,8 +1049,36 @@ func applyAnchorAdjustments(bb *band.BandBase, pb *preview.PreparedBand, startId
 				}
 			}
 		}
-		poIdx++
 	}
+}
+
+// preparedIndexes returns for each source object the index of its PreparedObject
+// in pb, from startIdx on, or -1 when it was not printed. Table cells and
+// container children follow the PreparedObject of their table or container.
+func preparedIndexes(objs *report.ObjectCollection, pb *preview.PreparedBand, startIdx int) []int {
+	idx := make([]int, objs.Len())
+	next := startIdx
+	for i := range idx {
+		idx[i] = -1
+		obj := objs.Get(i)
+		if v, ok := obj.(interface{ Visible() bool }); ok && !v.Visible() {
+			continue
+		}
+		if _, ok := obj.(interface{ Height() float32 }); !ok {
+			continue
+		}
+		// The content of a subreport is merged into the band later.
+		if _, ok := obj.(*object.SubreportObject); ok {
+			continue
+		}
+		for j := next; j < len(pb.Objects); j++ {
+			if pb.Objects[j].Name == obj.Name() {
+				idx[i], next = j, j+1
+				break
+			}
+		}
+	}
+	return idx
 }
 
 // ShowDataBandRow shows a data band for a single data row, handling
@@ -1060,201 +1095,37 @@ func (e *ReportEngine) ShowDataBandRow(db *band.DataBand, rowNo, absRowNo int) {
 	e.ShowFullBand(&db.BandBase)
 }
 
-// applyBandObjectShifts adjusts PreparedObject Top positions to account for
-// vertical grow/shrink propagation from sibling objects in the same band.
-//
-// shifts[i] is the Y offset for source object i (computed by calcBandLayout).
-// When object i grows or shrinks, all objects below it shift by the same delta.
-// This mirrors FastReport's CalcHeight shift propagation for visual correctness.
-//
-// The function iterates source objects and PreparedObjects in parallel (same
-// order as populateBandObjects2), applying shifts[i] to the primary
-// PreparedObject for each source object.
+// applyBandObjectShifts moves the PreparedObjects of a band to account for
+// objects above them that grew or shrank. shifts[i] is the Y offset for source
+// object i (computed by calcBandLayout).
 func applyBandObjectShifts(bb *band.BandBase, pb *preview.PreparedBand, shifts []float32) {
 	if len(shifts) == 0 {
 		return
 	}
-	objs := bb.Objects()
-	if objs == nil || objs.Len() == 0 {
-		return
-	}
-
-	// Check if any shift is non-zero.
-	hasNonZero := false
-	for _, s := range shifts {
-		if s != 0 {
-			hasNonZero = true
-			break
+	for i, j := range preparedIndexes(bb.Objects(), pb, 0) {
+		if j >= 0 && i < len(shifts) {
+			pb.Objects[j].Top += shifts[i]
 		}
-	}
-	if !hasNonZero {
-		return
-	}
-
-	type hasVisible interface{ Visible() bool }
-	type hasGeom interface {
-		Top() float32
-		Height() float32
-	}
-
-	poIdx := 0
-	for i := 0; i < objs.Len() && i < len(shifts); i++ {
-		obj := objs.Get(i)
-		if poIdx >= len(pb.Objects) {
-			break
-		}
-
-		// Skip invisible objects.
-		if v, ok := obj.(hasVisible); ok && !v.Visible() {
-			continue
-		}
-
-		// Skip objects with no geometry.
-		if _, ok := obj.(hasGeom); !ok {
-			continue
-		}
-
-		// SubreportObject produces no PreparedObject — skip without advancing poIdx.
-		// C# ref: SubreportObject is not rendered as a standalone layer; its content
-		// is merged into the parent band by RenderInnerSubreports/RenderInnerSubreport.
-		if _, ok := obj.(*object.SubreportObject); ok {
-			continue
-		}
-
-		if shifts[i] != 0 {
-			pb.Objects[poIdx].Top += shifts[i]
-		}
-		poIdx++
 	}
 }
 
-// applyBandObjectHeights adjusts PreparedObject Height values to match the
-// effective heights computed by calcBandLayout (CanGrow/CanShrink expansion).
-//
-// effectiveH[i] is the computed height for source object i. When it differs
-// from the declared height, the PreparedObject is updated so the HTML exporter
-// renders the object at the correct size.
+// applyBandObjectHeights gives the PreparedObjects of a band the effective
+// heights computed by calcBandLayout (CanGrow/CanShrink). effectiveH[i] is the
+// height for source object i. Tables and cellular text are laid out by their own
+// code.
 func applyBandObjectHeights(bb *band.BandBase, pb *preview.PreparedBand, effectiveH []float32) {
 	if len(effectiveH) == 0 {
 		return
 	}
-	objs := bb.Objects()
-	if objs == nil || objs.Len() == 0 {
-		return
-	}
-
-	type hasVisible interface{ Visible() bool }
-	type hasGeom interface {
-		Top() float32
-		Height() float32
-	}
-
-	poIdx := 0
-	for i := 0; i < objs.Len() && i < len(effectiveH); i++ {
-		obj := objs.Get(i)
-		if poIdx >= len(pb.Objects) {
-			break
-		}
-		if v, ok := obj.(hasVisible); ok && !v.Visible() {
+	for i, j := range preparedIndexes(bb.Objects(), pb, 0) {
+		if j < 0 || i >= len(effectiveH) {
 			continue
 		}
-		if _, ok := obj.(hasGeom); !ok {
-			continue
+		switch bb.Objects().Get(i).(type) {
+		case *object.CellularTextObject, *table.TableObject, *matrix.MatrixObject:
+		default:
+			pb.Objects[j].Height = effectiveH[i]
 		}
-
-		// CellularTextObject: skip height adjustment for the container (its
-		// dimensions are computed from the table grid, not from FRX Height)
-		// and skip over all inserted cell PreparedObjects.
-		if _, ok := obj.(*object.CellularTextObject); ok {
-			poIdx++
-			for poIdx < len(pb.Objects) && strings.Contains(pb.Objects[poIdx].Name, "_r") {
-				poIdx++
-			}
-			continue
-		}
-		// TableObject inserts cell PreparedObjects after its anchor.
-		// Skip over them so the FRX→PreparedObject index mapping stays aligned.
-		if _, ok := obj.(*table.TableObject); ok {
-			// TableObject inserts cell PreparedObjects after its anchor.
-			// Skip the anchor and ALL cells. We don't modify table cell heights —
-			// they're computed by the table engine, not by band CanGrow/CanShrink.
-			// poIdx advances past all objects in pb.Objects that belong to this table.
-			poIdx++ // skip anchor
-			// Skip cell PreparedObjects. The count between adjacent FRX object
-			// anchors is the number of cells from this table.
-			nextAnchor := poIdx
-			// Find the next FRX object's anchor position: skip i to i+1 in the
-			// FRX loop, peek at the next visible/geom FRX object index.
-			nextFRXIdx := i + 1
-			for nextFRXIdx < objs.Len() {
-				nobj := objs.Get(nextFRXIdx)
-				if v, ok2 := nobj.(hasVisible); ok2 && !v.Visible() {
-					nextFRXIdx++
-					continue
-				}
-				if _, ok2 := nobj.(hasGeom); !ok2 {
-					nextFRXIdx++
-					continue
-				}
-				break
-			}
-			if nextFRXIdx >= objs.Len() {
-				// Table is the last FRX object: skip all remaining pb.Objects.
-				nextAnchor = len(pb.Objects)
-			} else {
-				// The next FRX object starts at this poIdx + cells.
-				// Since we don't know the exact cell count, scan for a
-				// pb.Object that matches the next FRX object's name.
-				nextName := objs.Get(nextFRXIdx).(interface{ Name() string }).Name()
-				for nextAnchor < len(pb.Objects) && pb.Objects[nextAnchor].Name != nextName {
-					nextAnchor++
-				}
-			}
-			poIdx = nextAnchor
-			continue
-		}
-		// MatrixObject: same skip pattern as TableObject.
-		if _, ok := obj.(*matrix.MatrixObject); ok {
-			poIdx++
-			nextAnchor := poIdx
-			nextFRXIdx := i + 1
-			for nextFRXIdx < objs.Len() {
-				nobj := objs.Get(nextFRXIdx)
-				if v, ok2 := nobj.(hasVisible); ok2 && !v.Visible() {
-					nextFRXIdx++
-					continue
-				}
-				if _, ok2 := nobj.(hasGeom); !ok2 {
-					nextFRXIdx++
-					continue
-				}
-				break
-			}
-			if nextFRXIdx >= objs.Len() {
-				nextAnchor = len(pb.Objects)
-			} else {
-				nextName := objs.Get(nextFRXIdx).(interface{ Name() string }).Name()
-				for nextAnchor < len(pb.Objects) && pb.Objects[nextAnchor].Name != nextName {
-					nextAnchor++
-				}
-			}
-			poIdx = nextAnchor
-			continue
-		}
-		// SubreportObject produces no PreparedObject — skip without advancing poIdx.
-		// Without this guard, applyBandObjectHeights would apply the subreport's
-		// declared Height (e.g. 103.95px) to the next PreparedObject in the list
-		// (e.g. Text8), corrupting its rendered height. Matches the SubreportObject
-		// nil-return path in buildPreparedObject / the default: return nil branch.
-		// C# ref: SubreportObject has no layer output; RenderInnerSubreports merges
-		// subreport content into the parent band instead.
-		if _, ok := obj.(*object.SubreportObject); ok {
-			continue
-		}
-		if effectiveH[i] != pb.Objects[poIdx].Height {
-			pb.Objects[poIdx].Height = effectiveH[i]
-		}
-		poIdx++
 	}
 }
 

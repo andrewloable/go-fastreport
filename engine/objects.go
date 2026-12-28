@@ -1062,7 +1062,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 						// BeforePrint event handlers (see matrix/header_tree.go
 						// fireCellBeforePrint) have already mutated Visible and Fill
 						// on each cloned shape before populateTableObjects is called.
-						if !child.Visible() {
+						if !child.Visible() || !e.canPrintHere(child, e.bandRepeated) {
 							continue
 						}
 						shapePO := preview.PreparedObject{
@@ -1088,7 +1088,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 					case *object.TextObject:
 						// C# ref: TableCell child TextObjects are positioned relative
 						// to the cell origin (e.g. label TextObjects in Pharmacode.frx).
-						if !child.Visible() {
+						if !child.Visible() || !e.canPrintHere(child, e.bandRepeated) {
 							continue
 						}
 						txtPO := preview.PreparedObject{
@@ -1128,7 +1128,7 @@ func (e *ReportEngine) populateTableObjects(tbl *table.TableBase, originX, origi
 					case *barcode.BarcodeObject:
 						// C# ref: TableCell child BarcodeObjects (e.g. Pharmacode.frx).
 						// Mirrors buildPreparedObject *barcode.BarcodeObject case.
-						if !child.Visible() {
+						if !child.Visible() || !e.canPrintHere(child, e.bandRepeated) {
 							continue
 						}
 						var bText string
@@ -3455,6 +3455,10 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 		}
 	}
 
+	if !e.canPrintHere(obj, e.bandRepeated) {
+		return nil
+	}
+
 	// Evaluate PrintableExpression and check Printable flag.
 	// Mirrors C# ReportEngine.Bands.cs CanPrint lines 299-313.
 	// Non-printable objects are excluded from the prepared output (they appear
@@ -3964,6 +3968,9 @@ func (e *ReportEngine) buildPreparedObject(obj report.Base) *preview.PreparedObj
 	case *object.CheckBoxObject:
 		po.Kind = preview.ObjectTypeCheckBox
 		po.Border = v.Border()
+		if f, ok := v.Fill().(*style.SolidFill); ok && f.Color.A > 0 {
+			po.FillColor = f.Color
+		}
 		// Evaluate expression or data column binding to determine checked state.
 		if expr := v.Expression(); expr != "" {
 			result, err := e.report.Calc(expr)

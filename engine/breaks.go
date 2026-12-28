@@ -428,135 +428,94 @@ func (e *ReportEngine) splitPopulateBottom(objs *report.ObjectCollection, pb *pr
 
 // ── Hard page breaks ──────────────────────────────────────────────────────────
 
-// pageBreaker is a local interface matching objects that expose PageBreak().
-type pageBreaker interface {
-	PageBreak() bool
-	Top() float32
+// hardBreak is an object with PageBreak=true: a new page starts at its top.
+type hardBreak struct {
+	index int // of the object in its band
+	top   float32
 }
 
-// BandHasHardPageBreaks returns true when any object in b has PageBreak=true.
-func (e *ReportEngine) BandHasHardPageBreaks(b *band.BandBase) bool {
+// hardBreaks returns the objects of b that start a new page. shifts are those of
+// calcBandLayout and may be nil.
+func hardBreaks(b *band.BandBase, shifts []float32) (breaks []hardBreak) {
 	for i := 0; i < b.Objects().Len(); i++ {
-		obj := b.Objects().Get(i)
-		if pb, ok := obj.(pageBreaker); ok && pb.PageBreak() {
-			return true
-		}
-	}
-	return false
-}
-
-// SplitHardPageBreaks splits b at the positions of objects with PageBreak=true
-// and returns the resulting band parts.
-//
-// The algorithm mirrors C# ReportEngine.SplitHardPageBreaks exactly:
-// iterate objects in order; when a PageBreak object is encountered, finish
-// the current part (if any) and start a new one with StartNewPage=true and
-// FirstRowStartsNewPage=true. Every object (including the PageBreak one) is
-// added to the current part with its Top adjusted relative to the part offset.
-//
-// If there are no hard breaks, a single-element slice containing the original
-// band is returned.
-func (e *ReportEngine) SplitHardPageBreaks(b *band.BandBase) []*band.BandBase {
-	// Quick check: any PageBreak objects at all?
-	hasBreak := false
-	for i := 0; i < b.Objects().Len(); i++ {
-		if pb, ok := b.Objects().Get(i).(pageBreaker); ok && pb.PageBreak() {
-			hasBreak = true
-			break
-		}
-	}
-	if !hasBreak {
-		return []*band.BandBase{b}
-	}
-
-	var parts []*band.BandBase
-	var currentPart *band.BandBase
-	offsetY := float32(0)
-
-	for i := 0; i < b.Objects().Len(); i++ {
-		obj := b.Objects().Get(i)
-
-		// Check if this object triggers a page break.
-		pb, isPageBreak := obj.(pageBreaker)
-		if isPageBreak && pb.PageBreak() {
-			// End the current part.
-			if currentPart != nil {
-				currentPart.SetHeight(pb.Top() - offsetY)
-			}
-			currentPart = nil
-			offsetY = pb.Top()
-		}
-
-		// Start a new part if needed.
-		if currentPart == nil {
-			currentPart = band.NewBandBase()
-			currentPart.SetName(b.Name())
-			currentPart.SetVisible(true)
-			currentPart.SetWidth(b.Width())
-			currentPart.SetCanBreak(b.CanBreak())
-			if isPageBreak && pb.PageBreak() {
-				currentPart.SetStartNewPage(true)
-				currentPart.SetFirstRowStartsNewPage(true)
-			}
-			parts = append(parts, currentPart)
-		}
-
-		// Clone the object into the current part with adjusted Top.
-		// We add it to the part's Objects collection so showBand renders it.
-		type settableTop interface {
+		o, ok := b.Objects().Get(i).(interface {
+			PageBreak() bool
 			Top() float32
-			SetTop(float32)
+		})
+		if !ok || !o.PageBreak() {
+			continue
 		}
-		if st, ok := obj.(settableTop); ok {
-			st.SetTop(st.Top() - offsetY)
+		top := o.Top()
+		if i < len(shifts) {
+			top += shifts[i]
 		}
-		currentPart.Objects().Add(obj)
+		breaks = append(breaks, hardBreak{i, top})
 	}
-
-	// Set height of the last part.
-	if currentPart != nil {
-		currentPart.SetHeight(b.Height() - offsetY)
-	}
-	return parts
+	return breaks
 }
 
-// ShowBandWithPageBreaks renders band b, handling any hard page breaks.
-// This wraps showBand (in pages.go) to intercept bands that contain
-// objects with PageBreak=true.
-//
-// SplitHardPageBreaks mutates object Top values in-place (Go lacks Activator.CreateInstance
-// to clone arbitrary objects like C# does). We save the originals here and restore them
-// after rendering so the source band is not permanently modified.
-// Mirrors C# ReportEngine.Break.cs SplitHardPageBreaks cloneObj.Top = c.Top - offsetY.
-func (e *ReportEngine) ShowBandWithPageBreaks(b *band.BandBase) {
-	if e.BandHasHardPageBreaks(b) {
-		// Save original Top values before SplitHardPageBreaks mutates them.
-		type topSaver interface {
-			Top() float32
-			SetTop(float32)
-		}
-		n := b.Objects().Len()
-		origTops := make([]float32, n)
-		for i := 0; i < n; i++ {
-			if ts, ok := b.Objects().Get(i).(topSaver); ok {
-				origTops[i] = ts.Top()
-			}
-		}
-
-		for _, part := range e.SplitHardPageBreaks(b) {
-			if part.StartNewPage() {
-				e.startNewPageForCurrent()
-			}
-			e.showBand(part)
-		}
-
-		// Restore original Top values so the source band is not permanently modified.
-		for i := 0; i < n; i++ {
-			if ts, ok := b.Objects().Get(i).(topSaver); ok {
-				ts.SetTop(origTops[i])
-			}
-		}
-	} else {
-		e.showBand(b)
+// firstPartHeight returns the height of the part of b that must fit on the
+// current page: height, or less when an object starts a new page.
+func (e *ReportEngine) firstPartHeight(b *band.BandBase, height float32) float32 {
+	if breaks := hardBreaks(b, nil); len(breaks) == 0 {
+		return height
+	} else if breaks[0].index == 0 {
+		return 0
 	}
+	return hardBreaks(b, calcBandLayout(b, b.Height(), e.evalText).shifts)[0].top
+}
+
+// addHardBreakParts prints pb, the prepared band b, in parts: every object with
+// PageBreak=true starts a new column or page. It reports false, and prints
+// nothing, when b has no such object. As in C#, the objects are divided by their
+// order in the band, and nothing is printed before a break on the first object.
+// C# ref: ReportEngine.Break.cs SplitHardPageBreaks and ShowBandToPreparedPages.
+func (e *ReportEngine) addHardBreakParts(b *band.BandBase, pb *preview.PreparedBand, shifts []float32) bool {
+	breaks := hardBreaks(b, shifts)
+	if len(breaks) == 0 {
+		return false
+	}
+	prepared := preparedIndexes(b.Objects(), pb, 0)
+	// start returns the index in pb of the first object from source object i on.
+	start := func(i int) int {
+		for ; i < len(prepared); i++ {
+			if prepared[i] >= 0 {
+				return prepared[i]
+			}
+		}
+		return len(pb.Objects)
+	}
+	startX := e.curX
+	print := func(from, to int, top, bottom float32) {
+		part := *pb
+		part.Top, part.Height = e.curY, bottom-top
+		part.Objects = append([]preview.PreparedObject(nil), pb.Objects[from:to]...)
+		dx := e.curX - startX
+		part.Left += dx
+		for i := range part.Objects {
+			part.Objects[i].Left += dx
+			part.Objects[i].Top -= top
+		}
+		if !e.canPrintHere(b, b.Repeated()) {
+			return
+		}
+		if part.Height > e.FreeSpace() && e.FreeSpace() > 0 {
+			e.splitPreparedBandAcrossPages(&part, true, e.startNewPageForCurrent)
+			return
+		}
+		_ = e.preparedPages.AddBand(&part)
+		e.AdvanceY(part.Height)
+	}
+	if breaks[0].index > 0 {
+		print(0, start(breaks[0].index), 0, breaks[0].top)
+	}
+	for i, br := range breaks {
+		to, bottom := len(pb.Objects), pb.Height
+		if i+1 < len(breaks) {
+			to, bottom = start(breaks[i+1].index), breaks[i+1].top
+		}
+		e.startNewPageForCurrent()
+		print(start(br.index), to, br.top, bottom)
+	}
+	return true
 }

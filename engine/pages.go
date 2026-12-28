@@ -357,6 +357,7 @@ func (e *ReportEngine) showBand(b report.Base) {
 	// C# runs the script handler in BandBase.SaveState, before it looks at Visible.
 	if bb := extractBandBase(b); bb != nil {
 		e.fireBandScript(bb)
+		defer e.enterBand(bb)()
 	}
 
 	// Visibility check: evaluate VisibleExpression first (overrides static Visible),
@@ -410,7 +411,12 @@ func (e *ReportEngine) showBand(b report.Base) {
 	// C# pattern: OverlayBand does not advance CurY.
 	_, isOverlay := b.(*band.OverlayBand)
 
-	if e.outputBand != nil {
+	// A band that PrintOn hides here takes no space, see showFullBandOnce.
+	if !e.canPrintHere(b, e.bandRepeated) {
+		if e.outputBand == nil {
+			height = 0
+		}
+	} else if e.outputBand != nil {
 		// PrintOnParent mode: merge objects directly into the parent PreparedBand.
 		type hasObjects interface {
 			Objects() *report.ObjectCollection
@@ -456,8 +462,10 @@ func (e *ReportEngine) showBand(b report.Base) {
 		// Apply CanGrow/CanShrink adjustments to object positions and sizes.
 		// This mirrors the same logic in showFullBandOnce for data bands.
 		// Extract BandBase from any band type that embeds it.
+		var shifts []float32
 		if bb := extractBandBase(b); bb != nil {
 			layout := calcBandLayout(bb, bb.Height(), e.evalText)
+			shifts = layout.shifts
 			if layout.shifts != nil {
 				applyBandObjectShifts(bb, pb, layout.shifts)
 			}
@@ -504,7 +512,10 @@ func (e *ReportEngine) showBand(b report.Base) {
 		case *band.OverlayBand:
 			bandAlreadyExists = e.preparedPages.ContainsBandPrefix("Overlay")
 		}
-		if !bandAlreadyExists {
+		// Page and column bands belong to one page and cannot start another.
+		if rt, ok := b.(*band.ReportTitleBand); ok && e.addHardBreakParts(&rt.BandBase, pb, shifts) {
+			height = 0
+		} else if !bandAlreadyExists {
 			_ = e.preparedPages.AddBand(pb)
 		}
 	}

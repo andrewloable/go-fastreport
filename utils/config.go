@@ -8,7 +8,7 @@ import (
 
 // Version is the go-fastreport library version.
 // Mirrors C# Config.Version (Config.cs line 199), which returns the assembly version string.
-const Version = "1.0.0"
+const Version = "2026.004"
 
 // Config holds global configuration settings for the go-fastreport library.
 // Access via the package-level DefaultConfig variable.

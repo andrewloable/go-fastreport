@@ -66,6 +66,9 @@ type ReportEngine struct {
 	// This allows [TotalPages] expressions to resolve correctly in double-pass reports.
 	knownTotalPages int
 
+	// bandRepeated is the Repeated flag of the band being printed, see PrintOn.
+	bandRepeated bool
+
 	// rowNo is the current data row number within the current data band (1-based).
 	rowNo int
 

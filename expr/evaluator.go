@@ -20,6 +20,11 @@ import (
 // added to a value of any type ("Printed on " + [Date], "Qty: " + [Quantity]).
 var addFunc = exprlib.Function("__add", func(args ...any) (any, error) {
 	a, b := args[0], args[1]
+	for _, v := range args {
+		if _, err := checkValue("+", v); err != nil {
+			return nil, err
+		}
+	}
 	_, aIsString := a.(string)
 	_, bIsString := b.(string)
 	if aIsString || bIsString {
@@ -113,7 +118,7 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	// Fast path: simple identifier lookup (no spaces, no operators).
 	if isSimpleIdent(expression) {
 		if v, ok := e.env[expression]; ok {
-			return v, nil
+			return checkValue(expression, v)
 		}
 	}
 
@@ -153,7 +158,16 @@ func (e *Evaluator) Eval(expression string) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("expr eval %q: %w", expression, err)
 	}
-	return result, nil
+	return checkValue(expression, result)
+}
+
+// checkValue rejects a function as the result of expression: "[Year]" without a
+// column of that name is an unknown name, not the address of the function Year.
+func checkValue(expression string, v any) (any, error) {
+	if v != nil && reflect.TypeOf(v).Kind() == reflect.Func {
+		return nil, fmt.Errorf("expr eval %q: the result is a function", expression)
+	}
+	return v, nil
 }
 
 // identRE matches every word of an expression that can be a variable name.

@@ -8,6 +8,7 @@ package script
 
 import (
 	"image/color"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -55,6 +56,8 @@ type Context struct {
 	// ReturnValue holds the value returned by a script method that executes a
 	// "return <expr>;" statement. Callers read this after invoking the method.
 	ReturnValue interface{}
+
+	loopRounds int // see maxLoopRounds
 }
 
 // CompiledMethod is an executable script method.
@@ -122,9 +125,10 @@ func trimModifiers(decl string) string {
 }
 
 // addClassField adds a class-level field declaration to state, initialised to
-// a zero value so that evalExpr can read and write it. Handles:
+// its value or a zero value so that evalExpr can read and write it. Handles:
 //
-//	int fieldName;                                → 0.0 (every numeric type)
+//	int fieldName = 5;                            → 5.0 (every numeric type)
+//	string fieldName; bool fieldName = true;      → nil, true
 //	Hashtable fieldName = new Hashtable();        → map[string]interface{}{}
 //	List<T> fieldName = new List<T>();            → []interface{}{}
 //	string[] fieldName = new string[] { "Jan" };  → []string{"Jan"}
@@ -136,9 +140,14 @@ func addClassField(state map[string]interface{}, decl string) {
 		return
 	}
 	typ, name := strings.TrimSpace(left[:space]), left[space+1:]
+	value := evalExpr(&Context{ClassState: state}, init)
 	switch {
 	case typ == "int" || typ == "long" || typ == "decimal" || typ == "double" || typ == "float":
-		state[name] = float64(0)
+		state[name] = toFloat64(value)
+	case typ == "string":
+		state[name] = value
+	case typ == "bool":
+		state[name] = asBool(value)
 	case typ == "Hashtable":
 		state[name] = map[string]interface{}{}
 	case strings.HasPrefix(typ, "List<"):
@@ -194,6 +203,7 @@ func compileMethod(senderName string, body []string, classState map[string]inter
 		if ctx.ClassState == nil {
 			ctx.ClassState = classState
 		}
+		ctx.loopRounds = 0
 		executeStatements(ctx, stmts)
 	}
 }
@@ -201,7 +211,7 @@ func compileMethod(senderName string, body []string, classState map[string]inter
 // ── Tokenizer ────────────────────────────────────────────────────────────────
 
 // tokenize splits C# source into statement-level tokens, whatever its line
-// layout: "{", "}", "else", the head of a statement with a condition
+// layout: "{", "}", "else", "do", the head of a statement with a condition
 // ("if (a > b)"), a declaration in front of a "{", and complete statements
 // with their ";". Comments and preprocessor lines are removed, and white space
 // outside string literals is reduced to one space.
@@ -252,7 +262,7 @@ func tokenize(src string) []string {
 			continue
 		}
 		lineStart = false
-		if cur.String() == "else" && (pendingSp || !isWordByte(c)) {
+		if word := cur.String(); (word == "else" || word == "do") && (pendingSp || !isWordByte(c)) {
 			flush()
 		}
 		if end := literalEnd(src, i); end > i {
@@ -373,6 +383,9 @@ const (
 	stmtIf                         // if (cond) stmt|{ stmts } [else stmt|{ stmts }]
 	stmtMethodCall                 // obj.Method(args)  — void call, no assignment
 	stmtReturn                     // return <expr>
+	stmtLoop                       // for, while, do and foreach
+	stmtBreak
+	stmtContinue
 )
 
 type statement struct {
@@ -387,6 +400,11 @@ type statement struct {
 	condExpr string
 	thenBody []statement
 	elseBody []statement
+
+	// For stmtLoop, which also uses condExpr ("" is true) and thenBody.
+	init, step []statement
+	bodyFirst  bool   // do … while
+	itemVar    string // foreach: the variable; condExpr is the list
 
 	// For stmtMethodCall.
 	method string   // method name (e.g. "Add")
@@ -426,13 +444,52 @@ func parseStatement(tokens []string, i int) ([]statement, int) {
 		expr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(tok, "return"), ";"))
 		return []statement{{kind: stmtReturn, valueExpr: expr}}, i + 1
 
+	case tok == "break;":
+		return []statement{{kind: stmtBreak}}, i + 1
+
+	case tok == "continue;":
+		return []statement{{kind: stmtContinue}}, i + 1
+
+	case tok == "do":
+		stmt := statement{kind: stmtLoop, bodyFirst: true}
+		stmt.thenBody, i = parseStatement(tokens, i+1)
+		if i < len(tokens) && isConditionHead(tokens[i]) {
+			_, stmt.condExpr = splitHead(tokens[i])
+			i++
+		}
+		return []statement{stmt}, i
+
 	case !strings.HasSuffix(tok, ";"):
-		if !strings.HasSuffix(tok, ")") || !isConditionHead(tok) || strings.TrimSpace(tok[:strings.IndexByte(tok, '(')]) != "if" {
+		if !strings.HasSuffix(tok, ")") || !isConditionHead(tok) {
 			return nil, i + 1
 		}
-		stmt := statement{kind: stmtIf, condExpr: tok[strings.IndexByte(tok, '(')+1 : len(tok)-1]}
+		word, cond := splitHead(tok)
+		stmt := statement{kind: stmtLoop, condExpr: cond}
+		switch word {
+		case "if":
+			stmt.kind = stmtIf
+		case "while":
+		case "for":
+			parts := splitTopLevel(cond, ';')
+			if len(parts) != 3 {
+				return nil, i + 1
+			}
+			stmt.init, stmt.condExpr, stmt.step = parseList(parts[0]), parts[1], parseList(parts[2])
+		case "foreach":
+			m := foreachRE.FindStringSubmatch(cond)
+			if m == nil {
+				return nil, i + 1
+			}
+			stmt.itemVar, stmt.condExpr = m[1], m[2]
+		case "switch", "catch":
+			// Not supported: skip the block, its statements must not all run.
+			_, i = parseStatement(tokens, i+1)
+			return nil, i
+		default:
+			return nil, i + 1
+		}
 		stmt.thenBody, i = parseStatement(tokens, i+1)
-		if i < len(tokens) && tokens[i] == "else" {
+		if stmt.kind == stmtIf && i < len(tokens) && tokens[i] == "else" {
 			stmt.elseBody, i = parseStatement(tokens, i+1)
 		}
 		return []statement{stmt}, i
@@ -445,11 +502,30 @@ func parseStatement(tokens []string, i int) ([]statement, int) {
 	return nil, i + 1
 }
 
+// foreachRE matches the head of a foreach: "<type> <name> in <list>".
+var foreachRE = regexp.MustCompile(`^\S.*\s(\w+) in (.+)$`)
+
+// splitHead splits "while (a > b)" into the keyword and the condition.
+func splitHead(head string) (word, cond string) {
+	word, cond, _ = strings.Cut(strings.TrimSuffix(head, ")"), "(")
+	return strings.TrimSpace(word), strings.TrimSpace(cond)
+}
+
+// parseList parses the statements of a for head, separated by commas.
+func parseList(list string) []statement {
+	var stmts []statement
+	for _, part := range splitArgs(list) {
+		parsed, _ := parseStatement([]string{part + ";"}, 0)
+		stmts = append(stmts, parsed...)
+	}
+	return stmts
+}
+
 // tryParseVarDecl tries to parse "type varName = expr;".
-// Recognised type keywords: decimal, double, int, string, Color, bool.
+// Recognised type keywords: see types.
 func tryParseVarDecl(line string) (statement, bool) {
-	line = strings.TrimRight(line, ";")
-	types := []string{"decimal ", "double ", "int ", "float ", "string ", "Color ", "bool "}
+	line = strings.TrimPrefix(strings.TrimRight(line, ";"), "const ")
+	types := []string{"var ", "decimal ", "double ", "int ", "long ", "float ", "string ", "Color ", "bool ", "object "}
 	for _, typ := range types {
 		if strings.HasPrefix(line, typ) {
 			rest := strings.TrimPrefix(line, typ)
@@ -574,23 +650,79 @@ func tryParseMethodCall(line string) (statement, bool) {
 
 // ── Executor ─────────────────────────────────────────────────────────────────
 
-// executeStatements runs stmts in order and stops as soon as one of them
-// executes a "return" — including a return nested inside an if-block —
-// mirroring C# return semantics. It reports whether a return was hit so
-// callers (including nested if-blocks) can also stop early.
-func executeStatements(ctx *Context, stmts []statement) (returned bool) {
+// flow tells what a statement does to the statements around it.
+type flow int
+
+const (
+	flowNext flow = iota
+	flowBreak
+	flowContinue
+	flowReturn
+)
+
+// maxLoopRounds limits the rounds of all loops in one method call, so that an
+// endless loop cannot hang the report. The method ends there.
+const maxLoopRounds = 100_000
+
+// executeStatements runs stmts in order until one of them is a "return", "break"
+// or "continue", also inside a nested block, and reports which.
+func executeStatements(ctx *Context, stmts []statement) flow {
 	for _, stmt := range stmts {
-		if executeStatement(ctx, stmt) {
-			return true
+		if fl := executeStatement(ctx, stmt); fl != flowNext {
+			return fl
 		}
 	}
-	return false
+	return flowNext
 }
 
-// executeStatement runs a single statement and reports whether it was (or
-// contained) a return, so executeStatements can halt the enclosing block.
-func executeStatement(ctx *Context, stmt statement) (returned bool) {
+// executeLoop runs a for, while, do or foreach loop.
+func executeLoop(ctx *Context, stmt statement) flow {
+	var items []interface{}
+	if stmt.itemVar != "" {
+		switch list := evalExpr(ctx, stmt.condExpr).(type) {
+		case []interface{}:
+			items = list
+		case []string:
+			for _, s := range list {
+				items = append(items, s)
+			}
+		}
+	}
+	executeStatements(ctx, stmt.init)
+	for round := 0; ; round++ {
+		if stmt.itemVar != "" {
+			if round >= len(items) {
+				return flowNext
+			}
+			ctx.Vars[stmt.itemVar] = items[round]
+		} else if (round > 0 || !stmt.bodyFirst) && stmt.condExpr != "" && !asBool(evalExpr(ctx, stmt.condExpr)) {
+			return flowNext
+		}
+		if ctx.loopRounds++; ctx.loopRounds > maxLoopRounds {
+			return flowReturn
+		}
+		switch executeStatements(ctx, stmt.thenBody) {
+		case flowBreak:
+			return flowNext
+		case flowReturn:
+			return flowReturn
+		}
+		executeStatements(ctx, stmt.step)
+	}
+}
+
+// executeStatement runs a single statement.
+func executeStatement(ctx *Context, stmt statement) flow {
 	switch stmt.kind {
+	case stmtLoop:
+		return executeLoop(ctx, stmt)
+
+	case stmtBreak:
+		return flowBreak
+
+	case stmtContinue:
+		return flowContinue
+
 	case stmtVarDecl:
 		val := evalExpr(ctx, stmt.valueExpr)
 		ctx.Vars[stmt.targetProp] = val
@@ -599,11 +731,11 @@ func executeStatement(ctx *Context, stmt statement) (returned bool) {
 		val := evalExpr(ctx, stmt.valueExpr)
 		if stmt.targetObj == "" {
 			// Write to class state if this name is a class-level field; otherwise local var.
-			if ctx.ClassState != nil {
-				if _, isClass := ctx.ClassState[stmt.targetProp]; isClass {
-					ctx.ClassState[stmt.targetProp] = val
-					break
-				}
+			// A local variable hides a field of the same name.
+			_, isLocal := ctx.Vars[stmt.targetProp]
+			if _, isClass := ctx.ClassState[stmt.targetProp]; isClass && !isLocal {
+				ctx.ClassState[stmt.targetProp] = val
+				break
 			}
 			ctx.Vars[stmt.targetProp] = val
 		} else {
@@ -666,35 +798,41 @@ func executeStatement(ctx *Context, stmt statement) (returned bool) {
 
 	case stmtReturn:
 		ctx.ReturnValue = evalExpr(ctx, stmt.valueExpr)
-		return true
+		return flowReturn
 	}
-	return false
+	return flowNext
 }
 
 // splitArgs splits a comma-separated argument list string, respecting nested
 // parentheses and brackets. Returns a slice of trimmed argument strings.
 func splitArgs(args string) []string {
-	var result []string
-	depth := 0
-	start := 0
-	masked := maskLiterals(args)
-	for i := 0; i < len(args); i++ {
+	parts := splitTopLevel(args, ',')
+	if last := len(parts) - 1; parts[last] == "" {
+		parts = parts[:last]
+	}
+	return parts
+}
+
+// splitTopLevel splits text at every sep outside parentheses, brackets and
+// literals, and trims the parts.
+func splitTopLevel(text string, sep byte) []string {
+	var parts []string
+	depth, start := 0, 0
+	masked := maskLiterals(text)
+	for i := 0; i < len(masked); i++ {
 		switch masked[i] {
 		case '(', '[':
 			depth++
 		case ')', ']':
 			depth--
-		case ',':
+		case sep:
 			if depth == 0 {
-				result = append(result, strings.TrimSpace(args[start:i]))
+				parts = append(parts, strings.TrimSpace(text[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	if last := strings.TrimSpace(args[start:]); last != "" {
-		result = append(result, last)
-	}
-	return result
+	return append(parts, strings.TrimSpace(text[start:]))
 }
 
 // ── Expression evaluator ─────────────────────────────────────────────────────
@@ -801,13 +939,6 @@ func evalExpr(ctx *Context, expr string) interface{} {
 		return evalExpr(ctx, stripped)
 	}
 
-	// Logical NOT: !expr
-	if strings.HasPrefix(expr, "!") {
-		inner := strings.TrimSpace(expr[1:])
-		val := evalExpr(ctx, inner)
-		return !asBool(val)
-	}
-
 	// Ternary: expr ? thenExpr : elseExpr
 	if val, ok := evalTernary(ctx, expr); ok {
 		return val
@@ -826,6 +957,14 @@ func evalExpr(ctx *Context, expr string) interface{} {
 	// Arithmetic: expr + expr, expr - expr, expr * expr, expr / expr
 	if val, ok := evalArithmetic(ctx, expr); ok {
 		return val
+	}
+
+	// Unary operators: !expr, -expr. Numbers such as -5 take this way as well.
+	switch expr[0] {
+	case '!':
+		return !asBool(evalExpr(ctx, expr[1:]))
+	case '-':
+		return 0 - toFloat64(evalExpr(ctx, expr[1:])) // not -0
 	}
 
 	// Array indexing: identifier[indexExpr]
@@ -987,9 +1126,11 @@ func evalExpr(ctx *Context, expr string) interface{} {
 		return nil
 	}
 
-	// Numeric literal.
-	if val, err := strconv.ParseFloat(expr, 64); err == nil {
-		return val
+	// Numeric literal, possibly with a type suffix: 5, 1.5m, 2f, 3L.
+	if c := expr[0]; c == '.' || (c >= '0' && c <= '9') {
+		if val, err := strconv.ParseFloat(strings.TrimRight(expr, "mMfFdDlLuU"), 64); err == nil {
+			return val
+		}
 	}
 
 	// String literal.
@@ -1040,81 +1181,59 @@ func evalExpr(ctx *Context, expr string) interface{} {
 		}
 	}
 
-	// Class-level variable lookup (e.g. "total", "totals").
-	if ctx.ClassState != nil {
-		if val, ok := ctx.ClassState[expr]; ok {
-			return val
-		}
-	}
-
-	// Local variable lookup.
+	// Local variables hide class-level variables (e.g. "total", "totals").
 	if val, ok := ctx.Vars[expr]; ok {
 		return val
 	}
-
-	return nil
+	return ctx.ClassState[expr]
 }
 
 // evalTernary tries to evaluate "cond ? thenExpr : elseExpr".
 func evalTernary(ctx *Context, expr string) (interface{}, bool) {
-	// Find the top-level '?' (not inside parens/brackets).
-	depth := 0
-	questionIdx := -1
+	// Find the first top-level '?' and the ':' that belongs to it.
+	depth, nested, question := 0, 0, -1
 	masked := maskLiterals(expr)
-	for i, ch := range []byte(masked) {
-		switch ch {
-		case '(', '[':
+	for i := 0; i < len(masked); i++ {
+		switch c := masked[i]; {
+		case c == '(' || c == '[':
 			depth++
-		case ')', ']':
+		case c == ')' || c == ']':
 			depth--
-		case '?':
-			if depth == 0 {
-				questionIdx = i
+		case depth != 0:
+		case c == '?' && question < 0:
+			question = i
+		case c == '?':
+			nested++
+		case c == ':' && question >= 0 && nested > 0:
+			nested--
+		case c == ':' && question >= 0:
+			if asBool(evalExpr(ctx, expr[:question])) {
+				return evalExpr(ctx, expr[question+1:i]), true
 			}
+			return evalExpr(ctx, expr[i+1:]), true
 		}
 	}
-	if questionIdx < 0 {
-		return nil, false
-	}
-
-	// Find matching ':' after the '?'.
-	colonIdx := -1
-	depth = 0
-	for i := questionIdx + 1; i < len(expr); i++ {
-		switch masked[i] {
-		case '(', '[':
-			depth++
-		case ')', ']':
-			depth--
-		case ':':
-			if depth == 0 {
-				colonIdx = i
-			}
-		}
-	}
-	if colonIdx < 0 {
-		return nil, false
-	}
-
-	condPart := strings.TrimSpace(expr[:questionIdx])
-	thenPart := strings.TrimSpace(expr[questionIdx+1 : colonIdx])
-	elsePart := strings.TrimSpace(expr[colonIdx+1:])
-
-	cond := evalExpr(ctx, condPart)
-	if asBool(cond) {
-		return evalExpr(ctx, thenPart), true
-	}
-	return evalExpr(ctx, elsePart), true
+	return nil, false
 }
 
-// evalLogical evaluates top-level logical operators && and || (right-to-left scan
-// ensures correct left-associativity for chains). Must be called before
-// evalComparison to prevent comparison operators inside operands from confusing
-// the parser.
+// evalLogical evaluates top-level || and &&; && binds tighter.
 func evalLogical(ctx *Context, expr string) (interface{}, bool) {
-	depth := 0
+	if lhs, _, rhs, ok := splitBinary(expr, "||"); ok {
+		return asBool(evalExpr(ctx, lhs)) || asBool(evalExpr(ctx, rhs)), true
+	}
+	if lhs, _, rhs, ok := splitBinary(expr, "&&"); ok {
+		return asBool(evalExpr(ctx, lhs)) && asBool(evalExpr(ctx, rhs)), true
+	}
+	return nil, false
+}
+
+// splitBinary splits expr at the last top-level operator of ops, which must have
+// the same precedence, so that chains are evaluated from left to right. An
+// operator must stand before every other operator that it starts with.
+func splitBinary(expr string, ops ...string) (lhs, op, rhs string, ok bool) {
 	masked := maskLiterals(expr)
-	for i := len(expr) - 1; i >= 1; i-- {
+	depth := 0
+	for i := len(masked) - 1; i > 0; i-- {
 		switch masked[i] {
 		case ')', ']':
 			depth++
@@ -1124,78 +1243,62 @@ func evalLogical(ctx *Context, expr string) (interface{}, bool) {
 		if depth != 0 {
 			continue
 		}
-		if masked[i] == '&' && masked[i-1] == '&' {
-			lhs := strings.TrimSpace(expr[:i-1])
-			rhs := strings.TrimSpace(expr[i+1:])
-			if lhs == "" || rhs == "" {
+		for _, op := range ops {
+			if !strings.HasPrefix(masked[i:], op) {
 				continue
 			}
-			return asBool(evalExpr(ctx, lhs)) && asBool(evalExpr(ctx, rhs)), true
-		}
-		if masked[i] == '|' && masked[i-1] == '|' {
-			lhs := strings.TrimSpace(expr[:i-1])
-			rhs := strings.TrimSpace(expr[i+1:])
-			if lhs == "" || rhs == "" {
-				continue
+			lhs, rhs := strings.TrimSpace(expr[:i]), strings.TrimSpace(expr[i+len(op):])
+			if lhs == "" || rhs == "" || (op == "+" || op == "-") && isSign(strings.TrimSpace(masked[:i])) {
+				break
 			}
-			return asBool(evalExpr(ctx, lhs)) || asBool(evalExpr(ctx, rhs)), true
+			return lhs, op, rhs, true
 		}
 	}
-	return nil, false
+	return "", "", "", false
 }
+
+// signRE matches the text in front of a "+" or "-" that is a sign: another
+// operator, a cast, or the mantissa of a number like 1e-5.
+var signRE = regexp.MustCompile(`(?i)[-+*/%=<>!&|?:(,\[]$|(?:^|[^\w.)\]])(?:[\d.]+e|\((?:decimal|double|float|single|u?int|u?int32|u?int64|long|short)\))$`)
+
+// isSign reports whether a "+" or "-" after before is a sign.
+func isSign(before string) bool { return signRE.MatchString(before) }
 
 // evalComparison tries to evaluate binary comparisons.
 // Returns (result, true) if a recognised operator is found.
 func evalComparison(ctx *Context, expr string) (interface{}, bool) {
-	ops := []string{">=", "<=", "!=", "==", ">", "<"}
-	masked := maskLiterals(expr)
-	for _, op := range ops {
-		idx := strings.Index(masked, op)
-		if idx < 0 {
-			continue
-		}
-		lhs := strings.TrimSpace(expr[:idx])
-		rhs := strings.TrimSpace(expr[idx+len(op):])
-		lval := evalExpr(ctx, lhs)
-		rval := evalExpr(ctx, rhs)
+	if lhs, op, rhs, ok := splitBinary(expr, "==", "!="); ok {
+		return isEqual(evalExpr(ctx, lhs), evalExpr(ctx, rhs)) == (op == "=="), true
+	}
+	lhs, op, rhs, ok := splitBinary(expr, ">=", "<=", ">", "<")
+	if !ok {
+		return nil, false
+	}
+	lf := toFloat64(evalExpr(ctx, lhs))
+	rf := toFloat64(evalExpr(ctx, rhs))
+	switch op {
+	case ">=":
+		return lf >= rf, true
+	case "<=":
+		return lf <= rf, true
+	case ">":
+		return lf > rf, true
+	}
+	return lf < rf, true
+}
 
-		// Handle null comparisons.
-		if op == "==" {
-			if rval == nil {
-				return lval == nil, true
-			}
-			if lval == nil {
-				return false, true
-			}
-		}
-		if op == "!=" {
-			if rval == nil {
-				return lval != nil, true
-			}
-			if lval == nil {
-				return true, true
-			}
-		}
-
-		// Numeric comparisons.
-		lf := toFloat64(lval)
-		rf := toFloat64(rval)
-		switch op {
-		case ">=":
-			return lf >= rf, true
-		case "<=":
-			return lf <= rf, true
-		case ">":
-			return lf > rf, true
-		case "<":
-			return lf < rf, true
-		case "==":
-			return lf == rf, true
-		case "!=":
-			return lf != rf, true
+// isEqual is the C# "==": strings are compared as text, null equals only null,
+// everything else is compared as a number.
+func isEqual(a, b interface{}) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if as, ok := a.(string); ok {
+		if bs, ok := b.(string); ok {
+			return as == bs
 		}
 	}
-	return nil, false
+	return toFloat64(a) == toFloat64(b)
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -1251,65 +1354,37 @@ func toFloat64(v interface{}) float64 {
 	return 0
 }
 
-// evalArithmetic evaluates top-level binary arithmetic (+, -, *, /) in expr.
-// Scans right-to-left so the last operator is split first, giving left-to-right
-// associativity for same-precedence chains.
+// evalArithmetic evaluates top-level binary arithmetic. * / % bind tighter
+// than + and -.
 func evalArithmetic(ctx *Context, expr string) (interface{}, bool) {
-	depth := 0
-	masked := maskLiterals(expr)
-	for i := len(expr) - 1; i >= 0; i-- {
-		switch masked[i] {
-		case ')', ']':
-			depth++
-		case '(', '[':
-			depth--
-		}
-		if depth != 0 {
-			continue
-		}
-		ch := masked[i]
-		if ch != '+' && ch != '-' && ch != '*' && ch != '/' {
-			continue
-		}
-		// Skip if part of a comparison operator (>=, <=, !=, ==, ->).
-		if i+1 < len(expr) && (masked[i+1] == '=' || masked[i+1] == '>') {
-			continue
-		}
-		if i > 0 && (masked[i-1] == '<' || masked[i-1] == '>' || masked[i-1] == '!' || masked[i-1] == '=') {
-			continue
-		}
-		lhs := strings.TrimSpace(expr[:i])
-		rhs := strings.TrimSpace(expr[i+1:])
-		if lhs == "" {
-			// Unary operator — skip.
-			continue
-		}
-		lval := evalExpr(ctx, lhs)
-		rval := evalExpr(ctx, rhs)
-		if ch == '+' {
-			_, lIsString := lval.(string)
-			_, rIsString := rval.(string)
-			if lIsString || rIsString {
-				return format.ToText(lval) + format.ToText(rval), true
-			}
-		}
-		lf := toFloat64(lval)
-		rf := toFloat64(rval)
-		switch ch {
-		case '+':
-			return lf + rf, true
-		case '-':
-			return lf - rf, true
-		case '*':
-			return lf * rf, true
-		case '/':
-			if rf != 0 {
-				return lf / rf, true
-			}
-			return 0.0, true
+	lhs, op, rhs, ok := splitBinary(expr, "+", "-")
+	if !ok {
+		if lhs, op, rhs, ok = splitBinary(expr, "*", "/", "%"); !ok {
+			return nil, false
 		}
 	}
-	return nil, false
+	lval, rval := evalExpr(ctx, lhs), evalExpr(ctx, rhs)
+	lf, rf := toFloat64(lval), toFloat64(rval)
+	switch op {
+	case "+":
+		_, lIsString := lval.(string)
+		_, rIsString := rval.(string)
+		if lIsString || rIsString {
+			return format.ToText(lval) + format.ToText(rval), true
+		}
+		return lf + rf, true
+	case "-":
+		return lf - rf, true
+	case "*":
+		return lf * rf, true
+	}
+	switch {
+	case rf == 0:
+		return 0.0, true
+	case op == "%":
+		return math.Mod(lf, rf), true
+	}
+	return lf / rf, true
 }
 
 // evalArrayIndex evaluates array indexing expressions of the form name[indexExpr].

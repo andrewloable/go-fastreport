@@ -584,6 +584,16 @@ db.SetPrintIfDSEmpty(true)                                   // print once with 
 db.Columns().SetCount(3)                                     // multi-column layout
 ```
 
+`SetPageBreak(true)` on an object starts a new page at its top, inside data, group,
+title and summary bands.
+
+`SetPrintOn` limits a band or object to some pages, for example
+`report.PrintOnFirstPage`. A band that is not printed takes no space. Two rules come
+from FastReport .NET: `PrintOnLastPage` needs `r.DoublePass = true`, and odd and even
+count from page index 0, so the first page of the document is even. Combine them with
+the first and last page flags to print there too:
+`PrintOnFirstPage | PrintOnLastPage | PrintOnOddPages`.
+
 `SetSort` takes plain columns, not calculated expressions. It does not change the
 order of the slice you registered with `RegisterData`.
 
@@ -946,9 +956,11 @@ run.
   matrix cells (the cell's `Text`, and `Fill` and `Visible` of shapes in it), and
   functions used as a sort key in a group. Common `ManualBuild` table loops are
   recognised. Statements are assignments (also `+=`, `-=`, `*=`, `/=`, `++`,
-  `--`), `if`/`else`, `return` and `List`/`Hashtable` `Add`. Everything else is
-  skipped without an error: other events and objects, and VB. Loops do not
-  repeat: their body runs once. Port such logic to
+  `--`), `if`/`else`, `for`, `while`, `do`, `foreach` over a `List` or `string[]`,
+  `break`, `continue`, `return` and `List`/`Hashtable` `Add`. A method ends after
+  100,000 loop rounds, so an endless loop cannot hang the report. Numbers are
+  floating-point: `7 / 2` gives 3.5. Everything else is skipped without an error:
+  `switch`, other events and objects, and VB. Port such logic to
   `r.RegisterFunction`, the `OnStartReport` / `OnFinishReport` callbacks or
   `TableObject.ManualBuild`.
 - **Interactive features are inert.** Drill-down, hyperlink navigation, and

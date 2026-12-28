@@ -242,43 +242,30 @@ func (e *Exporter) ExportBand(b *preview.PreparedBand) error {
 	return nil
 }
 
-// renderCheckBoxObject draws a checkbox square and, when checked, a tick mark.
-// The checkbox is drawn using PDF path operators at the object's position.
+// renderCheckBoxObject draws the fill, the symbol and the border of a check box.
 func (e *Exporter) renderCheckBoxObject(c *Contents, b *preview.PreparedBand, obj preview.PreparedObject) {
-	objTopPx := b.Top + obj.Top
-	xPt := float64(export.PixelsToPoints(obj.Left))
-	yPt := e.curPage.Height - float64(export.PixelsToPoints(objTopPx+obj.Height))
-	wPt := float64(export.PixelsToPoints(obj.Width))
-	hPt := float64(export.PixelsToPoints(obj.Height))
-
-	// Default line width.
-	lw := 0.75
-	if obj.Border.Lines[0].Width > 0 {
-		lw = float64(export.PixelsToPoints(obj.Border.Lines[0].Width))
+	x, y, w, h := e.objectRectPt(b, obj)
+	e.pdfBackground(c, x, y, w, h, obj.FillColor, obj.BackgroundCSS)
+	s := export.NewCheckBoxSymbol(&obj)
+	for _, line := range s.Lines {
+		c.WriteString("q ")
+		if s.Filled {
+			c.WriteString(e.pdfFillColorOp(s.Color))
+		} else {
+			c.WriteString(fmt.Sprintf("%s %.3f w", e.pdfStrokeColorOp(s.Color), export.PixelsToPoints(s.Width)))
+		}
+		op := "m"
+		for _, p := range line {
+			c.WriteString(fmt.Sprintf(" %.4f %.4f %s", x+float64(export.PixelsToPoints(p[0])), y+h-float64(export.PixelsToPoints(p[1])), op))
+			op = "l"
+		}
+		if s.Filled {
+			c.WriteString(" f Q\n")
+		} else {
+			c.WriteString(" S Q\n")
+		}
 	}
-
-	// Draw checkbox border rectangle.
-	c.WriteString(fmt.Sprintf(
-		"q %.3f w %s %.4f %.4f %.4f %.4f re S Q\n",
-		lw, e.pdfStrokeColorOp(color.RGBA{A: 255}), xPt, yPt, wPt, hPt,
-	))
-
-	if obj.Checked {
-		// Draw a tick mark (√) as two line segments inside the box.
-		// First leg: bottom-left to lower-middle; second leg: lower-middle to top-right.
-		margin := wPt * 0.15
-		tickLW := lw * 1.5
-		x1 := xPt + margin
-		y1 := yPt + hPt*0.45
-		x2 := xPt + wPt*0.4
-		y2 := yPt + margin
-		x3 := xPt + wPt - margin
-		y3 := yPt + hPt - margin
-		c.WriteString(fmt.Sprintf(
-			"q %.3f w %s %.4f %.4f m %.4f %.4f l %.4f %.4f l S Q\n",
-			tickLW, e.pdfStrokeColorOp(color.RGBA{A: 255}), x1, y1, x2, y2, x3, y3,
-		))
-	}
+	e.pdfDrawBorder(c, x, y, w, h, &obj.Border)
 }
 
 // pdfEstimateTextWidth estimates the rendered width of text in points using the

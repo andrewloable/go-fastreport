@@ -549,35 +549,6 @@ func TestCalcBandHeight_NonTextObjectInBand(t *testing.T) {
 	}
 }
 
-// ── ShowBandWithPageBreaks ────────────────────────────────────────────────────
-
-func TestShowBandWithPageBreaks_BandHasPageBreak_SplitsAndShows(t *testing.T) {
-	e := newInternalEngine(t)
-	if err := e.Run(DefaultRunOptions()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	bb := band.NewBandBase()
-	bb.SetName("PBBand")
-	bb.SetHeight(30)
-	bb.SetVisible(true)
-
-	// Add a TextObject with PageBreak=true so BandHasHardPageBreaks returns true.
-	txt := object.NewTextObject()
-	txt.SetName("PBText")
-	txt.SetText("page break here")
-	txt.SetLeft(0)
-	txt.SetTop(0)
-	txt.SetWidth(100)
-	txt.SetHeight(15)
-	txt.SetVisible(true)
-	txt.SetPageBreak(true)
-	bb.Objects().Add(txt)
-
-	// Should not panic; exercises ShowBandWithPageBreaks → SplitHardPageBreaks.
-	e.ShowBandWithPageBreaks(bb)
-}
-
 // ── AddPage (preparedPages access via internal) ───────────────────────────────
 
 func TestPreparedPages_AddPage_ViaInternalAccess(t *testing.T) {

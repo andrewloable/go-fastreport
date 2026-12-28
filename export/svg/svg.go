@@ -612,26 +612,25 @@ func (e *Exporter) renderPicture(obj preview.PreparedObject, x, y, w, h float32)
 	e.sb.WriteByte('\n')
 }
 
-// renderCheckBox emits a <rect> with an optional cross for a checkbox.
+// renderCheckBox draws the fill, the symbol and the border of a check box.
 func (e *Exporter) renderCheckBox(obj preview.PreparedObject, x, y, w, h float32) {
-	e.sb.WriteString(fmt.Sprintf(
-		`    <rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="#FFFFFF" stroke="#000000" stroke-width="1"/>`,
-		x, y, w, h,
-	))
-	e.sb.WriteByte('\n')
-	if obj.Text == "true" || obj.Checked {
-		pad := float32(2)
-		e.sb.WriteString(fmt.Sprintf(
-			`    <line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#000000" stroke-width="1"/>`,
-			x+pad, y+pad, x+w-pad, y+h-pad,
-		))
-		e.sb.WriteByte('\n')
-		e.sb.WriteString(fmt.Sprintf(
-			`    <line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#000000" stroke-width="1"/>`,
-			x+w-pad, y+pad, x+pad, y+h-pad,
-		))
-		e.sb.WriteByte('\n')
+	e.renderBackground(obj.FillColor, obj.BackgroundCSS, x, y, w, h)
+	s := export.NewCheckBoxSymbol(&obj)
+	paint := fmt.Sprintf(`fill="none" stroke="%s" stroke-opacity="%.3g" stroke-width="%.2f"`, rgbHex(s.Color), alphaF(s.Color.A), s.Width)
+	if s.Filled {
+		paint = fmt.Sprintf(`fill="%s" fill-opacity="%.3g"`, rgbHex(s.Color), alphaF(s.Color.A))
 	}
+	for _, line := range s.Lines {
+		e.sb.WriteString(`    <polyline points="`)
+		for i, p := range line {
+			if i > 0 {
+				e.sb.WriteByte(' ')
+			}
+			fmt.Fprintf(&e.sb, "%.2f,%.2f", x+p[0], y+p[1])
+		}
+		e.sb.WriteString(`" ` + paint + "/>\n")
+	}
+	e.renderBorderLines(&obj.Border, x, y, w, h)
 }
 
 // renderPolyShape emits a <polyline> or <polygon> SVG element.

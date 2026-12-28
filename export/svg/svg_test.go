@@ -822,50 +822,22 @@ func TestSVGExporter_PictureObject_NoBlob_Placeholder(t *testing.T) {
 
 // ── CheckBox objects ──────────────────────────────────────────────────────────
 
-func TestSVGExporter_CheckBox_Unchecked(t *testing.T) {
-	pp := buildPageWithObjects([]preview.PreparedObject{
-		{
-			Name:    "CB", Kind: preview.ObjectTypeCheckBox,
-			Left:    0, Top: 0, Width: 20, Height: 20,
-			Checked: false,
-		},
-	})
-	out := exportSVG(t, pp)
-	// Unchecked: just the rect, no crossing lines
-	if !strings.Contains(out, "<rect ") {
-		t.Errorf("unchecked checkbox: expected <rect> element")
+func TestSVGExporter_CheckBox(t *testing.T) {
+	obj := preview.PreparedObject{Name: "CB", Kind: preview.ObjectTypeCheckBox, Width: 20, Height: 20}
+	symbol := func() string {
+		_, out, _ := strings.Cut(exportSVG(t, buildPageWithObjects([]preview.PreparedObject{obj})), "<g")
+		return out
 	}
-}
-
-func TestSVGExporter_CheckBox_Checked(t *testing.T) {
-	pp := buildPageWithObjects([]preview.PreparedObject{
-		{
-			Name:    "CB", Kind: preview.ObjectTypeCheckBox,
-			Left:    0, Top: 0, Width: 20, Height: 20,
-			Checked: true,
-		},
-	})
-	out := exportSVG(t, pp)
-	// Checked: rect + two crossing lines
-	lineCount := strings.Count(out, "<line ")
-	if lineCount < 2 {
-		t.Errorf("checked checkbox: expected at least 2 <line> elements for cross, got %d", lineCount)
+	if out := symbol(); strings.Contains(out, "<polyline") || strings.Contains(out, "<rect") {
+		t.Errorf("unchecked box without symbol and border draws:\n%s", out)
 	}
-}
-
-func TestSVGExporter_CheckBox_TextTrue_ShowsCross(t *testing.T) {
-	pp := buildPageWithObjects([]preview.PreparedObject{
-		{
-			Name:    "CB", Kind: preview.ObjectTypeCheckBox,
-			Left:    0, Top: 0, Width: 20, Height: 20,
-			Checked: false,
-			Text:    "true",
-		},
-	})
-	out := exportSVG(t, pp)
-	lineCount := strings.Count(out, "<line ")
-	if lineCount < 2 {
-		t.Errorf("checkbox text=true: expected at least 2 <line> elements for cross, got %d", lineCount)
+	obj.Checked, obj.CheckColor = true, color.RGBA{R: 255, A: 255}
+	if out := symbol(); strings.Count(out, `<polyline points="`) != 1 || !strings.Contains(out, `stroke="#FF0000"`) || strings.Contains(out, "<rect") {
+		t.Errorf("want one red tick and no box:\n%s", out)
+	}
+	obj.CheckedSymbol = 1
+	if out := symbol(); strings.Count(out, "<polyline") != 2 {
+		t.Errorf("want a cross:\n%s", out)
 	}
 }
 

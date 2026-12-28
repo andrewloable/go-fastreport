@@ -33,16 +33,17 @@ func TestCanPrint_Invisible(t *testing.T) {
 	}
 }
 
+// As in C#, a page is odd or even by its zero-based index.
 func TestCanPrint_OddPages(t *testing.T) {
 	e := engine.New(reportpkg.NewReport())
 	rc := report.NewReportComponentBase()
 	rc.SetVisible(true)
 	rc.SetPrintOn(report.PrintOnOddPages)
-	if !e.CanPrint(rc, 0, 5) { // page 1 is odd
-		t.Error("page index 0 = page 1 (odd), should print")
+	if e.CanPrint(rc, 2, 5) {
+		t.Error("page index 2 is even, should not print on odd-only")
 	}
-	if e.CanPrint(rc, 1, 5) { // page 2 is even
-		t.Error("page index 1 = page 2 (even), should not print on odd-only")
+	if !e.CanPrint(rc, 1, 5) {
+		t.Error("page index 1 is odd, should print")
 	}
 }
 
@@ -51,11 +52,11 @@ func TestCanPrint_EvenPages(t *testing.T) {
 	rc := report.NewReportComponentBase()
 	rc.SetVisible(true)
 	rc.SetPrintOn(report.PrintOnEvenPages)
-	if e.CanPrint(rc, 0, 5) { // page 1 is odd
-		t.Error("page 1 is odd, should not print on even-only")
+	if e.CanPrint(rc, 1, 5) {
+		t.Error("page index 1 is odd, should not print on even-only")
 	}
-	if !e.CanPrint(rc, 1, 5) { // page 2 is even
-		t.Error("page 2 is even, should print")
+	if !e.CanPrint(rc, 2, 5) {
+		t.Error("page index 2 is even, should print")
 	}
 }
 

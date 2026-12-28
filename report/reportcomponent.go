@@ -30,9 +30,10 @@ const (
 	PrintOnFirstPage PrintOn = 1
 	// PrintOnLastPage prints only on the last page.
 	PrintOnLastPage PrintOn = 2
-	// PrintOnOddPages prints on odd-numbered pages.
+	// PrintOnOddPages prints on odd pages. As in FastReport .NET these are the
+	// pages with an odd zero-based index: pages 2, 4, … of the whole document.
 	PrintOnOddPages PrintOn = 4
-	// PrintOnEvenPages prints on even-numbered pages.
+	// PrintOnEvenPages prints on even pages: pages 1, 3, … of the whole document.
 	PrintOnEvenPages PrintOn = 8
 	// PrintOnRepeatedBand prints when the band is repeated (e.g. group header).
 	PrintOnRepeatedBand PrintOn = 16

@@ -28,7 +28,7 @@ README covers the project itself.
 go get github.com/andrewloable/go-fastreport
 ```
 
-Requires **Go 1.23+**.
+Requires **Go 1.27.5+**.
 
 ---
 

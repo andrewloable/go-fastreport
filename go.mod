@@ -1,6 +1,6 @@
 module github.com/andrewloable/go-fastreport
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/expr-lang/expr v1.17.8

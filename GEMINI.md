@@ -4,7 +4,7 @@ This project is a pure Go port of the core functionality of **FastReport .NET Op
 
 ## 🚀 Project Overview
 - **Purpose**: A high-performance, pure Go reporting library compatible with FastReport `.frx` templates.
-- **Main Technologies**: Go 1.25+, `github.com/expr-lang/expr` for expressions, `github.com/xuri/excelize/v2` for Excel export.
+- **Main Technologies**: Go 1.27.5+, `github.com/expr-lang/expr` for expressions, `github.com/xuri/excelize/v2` for Excel export.
 - **Architecture**:
     - `report/`: Core abstractions (`Base`, `Serializable`, `Parent`).
     - `reportpkg/`: `Report` container, serialization, and expression evaluation.
